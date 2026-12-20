@@ -51,6 +51,12 @@ workspace = true
 # the gap by calling it rather than by failing to find it.
 multiprocess = ["servo/multiprocess"]
 
+# Build SpiderMonkey from source with its JIT spew compiled in. Off by default:
+# normal payloads use the prebuilt SpiderMonkey. With it on, the environment
+# variables IONFLAGS=logs and CACHEIR_LOGS=1 make SpiderMonkey write each
+# compiled function's Ion passes and its inline-cache type feedback to files.
+jitspew = ["servo/jitspew"]
+
 [dependencies]
 dpi = { workspace = true }
 libc = { workspace = true }

@@ -34,6 +34,14 @@ on:
           payload is the multiprocess one unless this is turned on.
         type: boolean
         default: false
+      jitspew:
+        description: >-
+          Build SpiderMonkey from source with its JIT spew compiled in (the
+          `jitspew` feature), for the stamp lane's bytecode and JIT dumps. Off
+          by default: release payloads keep the prebuilt SpiderMonkey. Slower,
+          and on Windows it installs MozillaBuild first.
+        type: boolean
+        default: false
       android:
         description: >-
           Also climb to the Android rung (build and export gate only, no tests)
@@ -126,6 +134,18 @@ jobs:
       - name: Upgrade llvm
         run: choco upgrade llvm
 
+      # Only with `jitspew`: that feature builds SpiderMonkey from source, and
+      # mozjs_sys's build script needs MozillaBuild (its msys and mozmake) on
+      # Windows. It finds it through MOZILLABUILD.
+      - name: Install MozillaBuild (jitspew only)
+        if: ${{ inputs.jitspew }}
+        run: |
+          $setup = "$env:RUNNER_TEMP\MozillaBuildSetup.exe"
+          Invoke-WebRequest https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-Latest.exe -OutFile $setup
+          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          if (-not (Test-Path C:\mozilla-build\msys2)) { throw "MozillaBuild did not install to C:\mozilla-build" }
+          "MOZILLABUILD=C:\mozilla-build" >> $env:GITHUB_ENV
+
       - name: Setup Python
         uses: ./.github/actions/setup-python
 
@@ -194,7 +214,7 @@ jobs:
       # resolve one libservo, that feature would reach the payload and make it
       # link GStreamer at runtime. `default_base` is the pre-change default.
       - name: Build libservo C ABI DLL and servoshell (release)
-        run: cargo build -p servo-capi-full -p servoshell --release --no-default-features --features servoshell/default_base ${{ !inputs.singleprocess && '--features servo-capi-full/multiprocess' || '' }}
+        run: cargo build -p servo-capi-full -p servoshell --release --no-default-features --features servoshell/default_base ${{ !inputs.singleprocess && '--features servo-capi-full/multiprocess' || '' }} ${{ inputs.jitspew && '--features servo-capi-full/jitspew' || '' }}
 
       - name: Stage servo.dll
         run: |
