@@ -21,6 +21,7 @@
 
 #include "jsapi.h"
 #include "gc/GC.h"
+#include "js/GCVector.h"
 #include "js/Printer.h"
 #include "js/RootingAPI.h"
 #include "vm/BytecodeUtil.h"
