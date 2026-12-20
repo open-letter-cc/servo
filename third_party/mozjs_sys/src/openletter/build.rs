@@ -23,6 +23,9 @@ pub(crate) fn build(build_dir: &Path) {
     // Internal engine headers (vm/, gc/, jit/) come from the source tree.
     let source_root = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("mozjs");
     build.include(source_root.join("js").join("src"));
+    // The engine's own sources are compiled as part of mozglue, which the internal
+    // headers check for (mfbt/JsRust.h) before declaring their encoding helpers.
+    build.define("MOZ_HAS_MOZGLUE", None);
     if let Ok(android_api) = env::var("ANDROID_API_LEVEL") {
         build.define("__ANDROID_MIN_SDK_VERSION__", android_api.as_str());
     }

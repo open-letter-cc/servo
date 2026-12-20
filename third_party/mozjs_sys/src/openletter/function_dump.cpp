@@ -80,7 +80,7 @@ extern "C" bool open_letter_dump_functions(JSContext* cx,
   if (!cx || !callback) {
     return false;
   }
-  JS::Realm* realm = JS::GetContextRealm(cx);
+  JS::Realm* realm = js::GetContextRealm(cx);
   if (!realm) {
     return false;
   }
