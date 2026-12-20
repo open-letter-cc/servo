@@ -26,6 +26,22 @@ pub(crate) fn build(build_dir: &Path) {
     // The engine's own sources are compiled as part of mozglue, which the internal
     // headers check for (mfbt/JsRust.h) before declaring their encoding helpers.
     build.define("MOZ_HAS_MOZGLUE", None);
+    // The include directories SpiderMonkey itself is configured with (see
+    // `build_spidermonkey`'s CPPFLAGS): with MOZ_HAS_MOZGLUE, mfbt/Latin1.h includes
+    // encoding_rs_mem.h, and the intl and zlib headers come from their glue crates.
+    for var in [
+        "DEP_ENCODING_C_MEM_INCLUDE_DIR",
+        "DEP_Z_INCLUDE",
+        "DEP_NORMALIZER_GLUE_INCLUDE",
+        "DEP_UNICODE_BIDI_FFI_INCLUDE",
+        "DEP_PROPERTIES_GLUE_INCLUDE",
+        "DEP_COLLATOR_GLUE_INCLUDE",
+        "DEP_LOCALE_GLUE_INCLUDE",
+    ] {
+        if let Ok(dir) = env::var(var) {
+            build.include(dir);
+        }
+    }
     if let Ok(android_api) = env::var("ANDROID_API_LEVEL") {
         build.define("__ANDROID_MIN_SDK_VERSION__", android_api.as_str());
     }
