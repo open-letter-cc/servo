@@ -60,6 +60,8 @@ impl FunctionDumpMethods<crate::DomTypeHolder> for FunctionDump {
 }
 
 #[cfg(feature = "jitspew")]
+// The FFI to SpiderMonkey and its callback; each unsafe use states its contract.
+#[allow(unsafe_code)]
 mod imp {
     use std::ffi::c_void;
 
