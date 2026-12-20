@@ -33,6 +33,11 @@ using namespace js;
 using namespace js::jit;
 using namespace js::jitspew::detail;
 
+// Open Letter hook: when set, each finished Ion compilation's log is handed to it
+// instead of the log file. Set by third_party/mozjs_sys/src/openletter (Open Letter
+// licence), which owns the buffer.
+extern "C" void (*open_letter_ion_spew_hook)(js::LSprinter& compilation) = nullptr;
+
 class JitSpewGraphOutput {
  private:
   Mutex outputLock_ MOZ_UNANNOTATED;
@@ -213,6 +218,10 @@ bool JitSpewGraphOutput::init() {
   if (inited_) {
     return true;
   }
+  if (open_letter_ion_spew_hook) {  // Open Letter: no file; the hook takes the log.
+    inited_ = true;
+    return true;
+  }
 
   // Filter expression for spewing
   gSpewFilter = getenv("IONFILTER");
@@ -274,7 +283,7 @@ void JitSpewGraphOutput::endFunction(JitSpewGraphSpewer* gs) {
 }
 
 JitSpewGraphOutput::~JitSpewGraphOutput() {
-  if (!inited_) {
+  if (!inited_ || open_letter_ion_spew_hook) {  // Open Letter: no file was opened.
     return;
   }
 
@@ -353,7 +362,11 @@ void JitSpewGraphSpewer::endFunction() {
 
   graphSpewer_.endFunction();
 
-  jitSpewGraphOutput.endFunction(this);
+  if (open_letter_ion_spew_hook) {  // Open Letter: hand the compilation to the hook.
+    open_letter_ion_spew_hook(jsonPrinter_);
+  } else {
+    jitSpewGraphOutput.endFunction(this);
+  }
   graph_ = nullptr;
 }
 

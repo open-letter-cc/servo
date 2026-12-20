@@ -18,9 +18,8 @@
 //!   empty, because the type feedback Baseline gathers lives in its inline caches, which
 //!   this version does not print.
 //! - `ion`: present once Ion has compiled the function. `text` is the MIR of Ion's last
-//!   pass and `types` the MIR types it specialised on, read from the Ion log that
-//!   `servo_jit_spew_enable` turns on for the process. Without that log `text` is
-//!   empty.
+//!   pass and `types` the MIR types it specialised on, from the in-memory Ion log
+//!   that the `js_ion_spew_enabled` preference turns on. Without it `text` is empty.
 //!
 //! `text` is canonical: no addresses (long hexadecimal values are replaced), and Ion's
 //! blocks and values are renumbered in order of first appearance, so the same script,
@@ -59,6 +58,16 @@ impl FunctionDumpMethods<crate::DomTypeHolder> for FunctionDump {
     }
 }
 
+/// Turns on the in-memory Ion log for this process when the `js_ion_spew_enabled`
+/// preference is on. Called as each script runtime starts; safe to call repeatedly.
+/// Does nothing in a build without the JIT spew.
+pub(crate) fn start_ion_spew_if_enabled() {
+    #[cfg(feature = "jitspew")]
+    if servo_config::pref!(js_ion_spew_enabled) {
+        imp::enable_ion_spew();
+    }
+}
+
 #[cfg(feature = "jitspew")]
 // The FFI to SpiderMonkey and its callback; each unsafe use states its contract.
 #[allow(unsafe_code)]
@@ -90,6 +99,18 @@ mod imp {
             callback: FunctionCallback,
             user_data: *mut c_void,
         ) -> bool;
+        fn open_letter_ion_log(
+            callback: unsafe extern "C" fn(user_data: *mut c_void, text: *const u8, len: usize),
+            user_data: *mut c_void,
+        );
+        fn open_letter_ion_spew_enable();
+    }
+
+    /// Turns the in-memory Ion log on for this process (idempotent). Called when a
+    /// script runtime starts with `js_ion_spew_enabled` on.
+    pub(crate) fn enable_ion_spew() {
+        // SAFETY: No arguments; safe to call more than once and from any thread.
+        unsafe { open_letter_ion_spew_enable() };
     }
 
     struct Function {
@@ -222,51 +243,28 @@ mod imp {
         out
     }
 
-    /// The Ion log SpiderMonkey writes for this process when `servo_jit_spew_enable`
-    /// has turned it on (`IONFLAGS=logs-sync`, `ION_SPEW_BY_PID=1`).
+    /// This process's Ion log, kept in memory by third_party/mozjs_sys/src/openletter
+    /// once the `js_ion_spew_enabled` preference has turned it on.
     struct IonLog {
         functions: Vec<Value>,
     }
 
-    impl IonLog {
-        /// Where SpiderMonkey writes the log: its `JIT_SPEW_DIR`, which is the current
-        /// directory on Windows, `/data/local/tmp` on Android and `/tmp` elsewhere.
-        fn path() -> std::path::PathBuf {
-            let dir = if cfg!(target_os = "windows") {
-                "."
-            } else if cfg!(target_os = "android") {
-                "/data/local/tmp"
-            } else {
-                "/tmp"
-            };
-            std::path::Path::new(dir).join(format!("ion{}.json", std::process::id()))
+    unsafe extern "C" fn take_log(user_data: *mut c_void, ptr: *const u8, len: usize) {
+        // SAFETY: `user_data` is the `String` passed by `IonLog::read`, and `ptr` is
+        // valid for `len` bytes for this call.
+        unsafe {
+            let out = &mut *(user_data as *mut String);
+            *out = text(ptr, len);
         }
+    }
 
-        /// Reads the functions logged so far. The log is a JSON object that is still
-        /// open while the engine runs, so the `functions` list is read element by
-        /// element and an unfinished last element is left out.
+    impl IonLog {
         fn read() -> Option<IonLog> {
-            let contents = std::fs::read_to_string(Self::path()).ok()?;
-            let start = contents.find("\"functions\"")?;
-            let list_start = start + contents[start..].find('[')? + 1;
-            let mut rest = &contents[list_start..];
-            let mut functions = Vec::new();
-            loop {
-                rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
-                if rest.is_empty() || rest.starts_with(']') {
-                    break;
-                }
-                let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
-                match stream.next() {
-                    Some(Ok(value)) => {
-                        let used = stream.byte_offset();
-                        functions.push(value);
-                        rest = &rest[used..];
-                    },
-                    _ => break,
-                }
-            }
-            Some(IonLog { functions })
+            let mut log = String::new();
+            // SAFETY: `take_log` matches the callback type and `log` outlives the call.
+            unsafe { open_letter_ion_log(take_log, &mut log as *mut String as *mut c_void) };
+            let functions: Vec<Value> = serde_json::from_str(&log).ok()?;
+            (!functions.is_empty()).then_some(IonLog { functions })
         }
 
         /// The canonical MIR text and specialised types of the last Ion compilation of

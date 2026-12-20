@@ -157,3 +157,63 @@ pub unsafe extern "C" fn servo_preferences_set_layout_threads(
     unsafe { &mut *preferences }.layout_threads = threads;
     0
 }
+
+// Per-instance switches for the stamp and model engines. Each is a named form of
+// preferences that can also be set by name; like every preference they are fixed when
+// the engine is built and are carried to its content processes.
+
+/// Turns the function dump on or off for engines built with `preferences`: the
+/// preferences `js_function_dump_enabled` (exposes `FunctionDump.dump()`, which
+/// `servo_webview_dump_functions` calls) and `js_ion_spew_enabled` (keeps
+/// SpiderMonkey's Ion log in memory, so the dump's `ion` records carry Ion's form;
+/// nothing is written to disk). Both are off by default.
+///
+/// Only a `jitspew` build (`SERVO_CAPI_FEATURE_JITSPEW`) produces the dump; in any other
+/// build the preferences are accepted and do nothing. SpiderMonkey's Ion log is shared
+/// by every engine in one process, so run engines that need it in their own process;
+/// the dump itself lists only the asking `WebView`'s document.
+///
+/// Returns 0.
+///
+/// # Safety
+///
+/// The caller must ensure that `preferences` is a non-null pointer to a
+/// `ServoPreferences` previously returned by `servo_preferences_create` and not
+/// yet freed nor passed to another API that takes ownership of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_preferences_set_function_dump(
+    preferences: *mut ServoPreferences,
+    enabled: bool,
+) -> i32 {
+    assert!(!preferences.is_null(), "preferences pointer must not be null");
+    // SAFETY: The caller upholds the requirements for `preferences` documented above.
+    let preferences = unsafe { &mut *preferences };
+    preferences.js_function_dump_enabled = enabled;
+    preferences.js_ion_spew_enabled = enabled;
+    0
+}
+
+/// Turns shared memory on or off for engines built with `preferences` (preference
+/// `js_shared_memory_enabled`, off by default). On, every document is treated as
+/// cross-origin isolated: `SharedArrayBuffer`, shared WebAssembly memory and
+/// `Atomics.wait` are available and `crossOriginIsolated` is true, which tools such as
+/// Pyodide need. Servo does not enforce COOP and COEP, so turn this on only in an engine
+/// whose pages are trusted. A `SharedArrayBuffer` cannot yet be sent to a worker with
+/// `postMessage`.
+///
+/// Returns 0.
+///
+/// # Safety
+///
+/// As for [`servo_preferences_set_function_dump`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_preferences_set_shared_memory(
+    preferences: *mut ServoPreferences,
+    enabled: bool,
+) -> i32 {
+    assert!(!preferences.is_null(), "preferences pointer must not be null");
+    // SAFETY: The caller upholds the requirements for `preferences` documented above.
+    let preferences = unsafe { &mut *preferences };
+    preferences.js_shared_memory_enabled = enabled;
+    0
+}

@@ -18,6 +18,7 @@ files = [
     "./components/script/dom/embedderrequest.rs",
     "./components/script/dom/functiondump.rs",
     "./components/script_bindings/webidls/EmbedderRequest.webidl",
+    "./components/script_bindings/webidls/CrossOriginIsolated.webidl",
     "./components/script_bindings/webidls/FunctionDump.webidl",
     "./ffi/capi-full/Cargo.toml",
     "./ffi/capi-full/README.md",
@@ -50,6 +51,8 @@ files = [
     "./components/script_bindings/webidls/EmbedderRequest.webidl",
     # Likewise the function dump namespace.
     "./components/script_bindings/webidls/FunctionDump.webidl",
+    # And the fork's crossOriginIsolated, exposed behind a preference.
+    "./components/script_bindings/webidls/CrossOriginIsolated.webidl",
     "./components/shared/net/tests/parsable_mime/text",
     "./components/default-resources/resources/hsts_preload.fstmap",
     "./tests/wpt/meta/MANIFEST.json",

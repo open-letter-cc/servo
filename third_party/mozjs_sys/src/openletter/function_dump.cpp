@@ -15,12 +15,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <tuple>
 #include <vector>
 
 #include "jsapi.h"
 #include "gc/GC.h"
+#include "jit/JitSpewer.h"
 #include "js/GCVector.h"
 #include "js/Printer.h"
 #include "js/RootingAPI.h"
@@ -145,4 +147,79 @@ extern "C" bool open_letter_dump_functions(JSContext* cx,
              entry.bytecode.data(), entry.bytecode.size());
   }
   return true;
+}
+
+// The Ion log, kept in memory. SpiderMonkey's JitSpewer.cpp calls
+// `open_letter_ion_spew_hook`, when set, with each finished Ion compilation's log (one
+// JSON object, `{"name":"<script>:<line>","passes":[...]}`), on whichever thread
+// compiled it, instead of writing the log file. The buffer lives here, under the Open
+// Letter licence; nothing is written to disk.
+
+extern "C" void (*open_letter_ion_spew_hook)(js::LSprinter& compilation);
+
+namespace {
+
+std::mutex gIonLogMutex;
+// The compilations so far, as JSON objects separated by commas.
+std::string gIonLog;
+
+void TakeCompilation(js::LSprinter& compilation) {
+  if (compilation.hadOutOfMemory()) {
+    return;
+  }
+  js::Sprinter text;
+  if (!text.init()) {
+    return;
+  }
+  compilation.exportInto(text);
+  JS::UniqueChars chars = text.release();
+  if (!chars) {
+    return;
+  }
+  // WebAssembly compilations ("wasm-func<N>") are not functions of the page's
+  // scripts, and a large module would fill memory; keep JavaScript only.
+  // The name is the object's first property, so look only at the start.
+  std::string head(chars.get(), std::min<size_t>(std::strlen(chars.get()), 64));
+  if (head.find("\"wasm-func") != std::string::npos) {
+    return;
+  }
+  std::lock_guard<std::mutex> guard(gIonLogMutex);
+  if (!gIonLog.empty()) {
+    gIonLog += ",";
+  }
+  gIonLog += chars.get();
+}
+
+}  // namespace
+
+// Turns the in-memory Ion log on for this process: sets the hook and switches
+// SpiderMonkey to its buffered (asynchronous) graph logging, in which each compilation
+// is handed over whole when it finishes, so compilations on helper threads never
+// interleave. Call before scripts run; calling it again does nothing.
+extern "C" void open_letter_ion_spew_enable() {
+  if (open_letter_ion_spew_hook) {
+    return;
+  }
+  open_letter_ion_spew_hook = TakeCompilation;
+  js::jit::EnableIonDebugAsyncLogging();
+}
+
+// Calls `callback` once with the Ion log so far as a JSON array of compilations, oldest
+// first: "[]" when the log is off or nothing has been compiled. The text is valid for
+// the call only.
+extern "C" void open_letter_ion_log(void (*callback)(void* user_data, const char* text,
+                                                     size_t len),
+                                    void* user_data) {
+  if (!callback) {
+    return;
+  }
+  std::string copy;
+  {
+    std::lock_guard<std::mutex> guard(gIonLogMutex);
+    copy.reserve(gIonLog.size() + 2);
+    copy += "[";
+    copy += gIonLog;
+    copy += "]";
+  }
+  callback(user_data, copy.data(), copy.size());
 }

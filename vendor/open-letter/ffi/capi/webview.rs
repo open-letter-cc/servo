@@ -418,9 +418,8 @@ pub type ServoFunctionDumpCallback = Option<
 /// - `tier` is `bytecode` (always), `baseline` (once the Baseline JIT has compiled the
 ///   function; its `text` is the same op listing and its `types` are empty in this
 ///   version), or `ion` (once Ion has compiled it: `text` is the MIR of Ion's last
-///   pass and `types` the MIR types it specialised on, when [`servo_jit_spew_enable`]
-///   turned the Ion log on for this process before the engine started; otherwise both
-///   are empty).
+///   pass and `types` the MIR types it specialised on, from the in-memory Ion log that
+///   `servo_preferences_set_function_dump` turns on; nothing is written to disk).
 /// - `text` is canonical: offsets are relative to the function's start, no addresses
 ///   appear, and Ion's blocks and values are numbered in order of first appearance.
 ///   The same script, settings and engine give the same bytes.
@@ -428,11 +427,13 @@ pub type ServoFunctionDumpCallback = Option<
 /// Records come ordered by script, line, column, name and then tier. Only the
 /// top-level document's realm is listed, not its iframes'.
 ///
-/// The engine must be a `jitspew` build (`SERVO_CAPI_FEATURE_JITSPEW`) with the
-/// preference `js_function_dump_enabled` on. That preference exposes the dump to the
-/// page's own script as `FunctionDump.dump()`, so turn it on only in an engine whose
-/// pages you trust, such as a privileged instance started for this work. Otherwise the
-/// only call is the final one, with [`SERVO_FUNCTION_DUMP_UNAVAILABLE`].
+/// The engine must be a `jitspew` build (`SERVO_CAPI_FEATURE_JITSPEW`) built with
+/// preferences passed through `servo_preferences_set_function_dump(prefs, true)`, which
+/// sets `js_function_dump_enabled` and `js_ion_spew_enabled` for that engine and its
+/// content processes. The dump is then also visible to the page's own script as
+/// `FunctionDump.dump()`, so turn it on only in an engine whose pages you trust, such as
+/// a privileged instance started for this work. Otherwise the only call is the final
+/// one, with [`SERVO_FUNCTION_DUMP_UNAVAILABLE`].
 ///
 /// The dump runs on the page's script thread; `callback` is called on the thread that
 /// calls `servo_spin_event_loop`, after this function has returned, while the event loop

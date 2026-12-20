@@ -606,6 +606,8 @@ impl Runtime {
             RustRuntime::new(current_js_engine_handle())
         };
         let cx = runtime.cx();
+        // Open Letter: the in-memory Ion log, when this engine's preferences turn it on.
+        crate::dom::functiondump::start_ion_spew_if_enabled();
 
         // Let script use only part of this thread's stack, so that deep recursion throws
         // a catchable "too much recursion" error well before the thread overflows.

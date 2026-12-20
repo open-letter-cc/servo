@@ -303,6 +303,10 @@ pub struct Preferences {
     /// lists each function's bytecode and JIT tiers. Off by default; meant only for a
     /// privileged engine. Returns data only in a `jitspew` build.
     pub js_function_dump_enabled: bool,
+    /// Keeps SpiderMonkey's Ion log in memory for `servo_webview_dump_functions`, for
+    /// every engine in this process and its content processes. Off by default; only in
+    /// a `jitspew` build does it do anything.
+    pub js_ion_spew_enabled: bool,
     pub js_baseline_jit_enabled: bool,
     pub js_baseline_jit_unsafe_eager_compilation_enabled: bool,
     pub js_ion_enabled: bool,
@@ -330,6 +334,11 @@ pub struct Preferences {
     pub js_mem_max: i64,
     pub js_native_regex_enabled: bool,
     pub js_offthread_compilation_enabled: bool,
+    /// Treats every document as cross-origin isolated: `SharedArrayBuffer`, shared
+    /// WebAssembly memory and `Atomics.wait` are available, and `crossOriginIsolated` is
+    /// true. Servo does not enforce COOP and COEP, so turn this on only in an engine
+    /// whose pages are trusted. Off by default.
+    pub js_shared_memory_enabled: bool,
     pub js_timers_minimum_duration: u64,
     pub js_wasm_baseline_enabled: bool,
     pub js_wasm_enabled: bool,
@@ -595,6 +604,7 @@ impl Preferences {
             js_baseline_jit_unsafe_eager_compilation_enabled: false,
             js_disable_jit: false,
             js_function_dump_enabled: false,
+            js_ion_spew_enabled: false,
             js_ion_enabled: true,
             js_ion_unsafe_eager_compilation_enabled: false,
             // The layout system currently does not work with compacting GC, so it is disabled by default.
@@ -617,6 +627,7 @@ impl Preferences {
             js_mem_max: -1,
             js_native_regex_enabled: true,
             js_offthread_compilation_enabled: true,
+            js_shared_memory_enabled: false,
             js_timers_minimum_duration: 1000,
             js_wasm_baseline_enabled: true,
             js_wasm_enabled: true,

@@ -1145,6 +1145,12 @@ impl WorkerGlobalScopeMethods<crate::DomTypeHolder> for WorkerGlobalScope {
         self.upcast::<GlobalScope>().is_secure_context()
     }
 
+    /// Open Letter: true when `js_shared_memory_enabled` treats documents as
+    /// cross-origin isolated (CrossOriginIsolated.webidl).
+    fn CrossOriginIsolated(&self) -> bool {
+        servo_config::pref!(js_shared_memory_enabled)
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-structuredclone>
     fn StructuredClone(
         &self,

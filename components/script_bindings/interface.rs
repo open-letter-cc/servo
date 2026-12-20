@@ -147,7 +147,11 @@ pub(crate) unsafe fn create_global_object<D: DomTypes>(
 
     let mut options = RealmOptions::default();
     options.creationOptions_.traceGlobal_ = Some(trace);
-    options.creationOptions_.sharedMemoryAndAtomics_ = false;
+    // Open Letter: shared memory (SharedArrayBuffer, shared WebAssembly memory, Atomics)
+    // and cross-origin isolation, when this engine's preferences turn them on.
+    let shared_memory = servo_config::pref!(js_shared_memory_enabled);
+    options.creationOptions_.sharedMemoryAndAtomics_ = shared_memory;
+    options.creationOptions_.coopAndCoep_ = shared_memory;
     if use_system_compartment {
         options.creationOptions_.compSpec_ = CompartmentSpecifier::NewCompartmentAndZone;
         options.creationOptions_.__bindgen_anon_1.comp_ = std::ptr::null_mut();
