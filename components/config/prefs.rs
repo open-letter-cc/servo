@@ -299,6 +299,10 @@ pub struct Preferences {
     pub js_baseline_interpreter_enabled: bool,
     /// Whether to disable the jit within SpiderMonkey
     pub js_disable_jit: bool,
+    /// Exposes `FunctionDump.dump()`, the Open Letter function dump, to page script. It
+    /// lists each function's bytecode and JIT tiers. Off by default; meant only for a
+    /// privileged engine. Returns data only in a `jitspew` build.
+    pub js_function_dump_enabled: bool,
     pub js_baseline_jit_enabled: bool,
     pub js_baseline_jit_unsafe_eager_compilation_enabled: bool,
     pub js_ion_enabled: bool,
@@ -590,6 +594,7 @@ impl Preferences {
             js_baseline_jit_enabled: true,
             js_baseline_jit_unsafe_eager_compilation_enabled: false,
             js_disable_jit: false,
+            js_function_dump_enabled: false,
             js_ion_enabled: true,
             js_ion_unsafe_eager_compilation_enabled: false,
             // The layout system currently does not work with compacting GC, so it is disabled by default.

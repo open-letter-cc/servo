@@ -333,10 +333,11 @@ pub unsafe extern "C" fn servo_memory_report(
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ServoProcessMemory {
-    /// Bytes of physical memory in use (Windows: working set; Linux, macOS: resident).
+    /// Bytes of physical memory in use (Windows: working set; Linux, Android, macOS,
+    /// FreeBSD: resident set).
     pub resident_bytes: u64,
     /// Bytes of memory private to the process (Windows: private usage; Linux:
-    /// anonymous resident memory). 0 on macOS.
+    /// anonymous resident memory). 0 on macOS and FreeBSD.
     pub private_bytes: u64,
     /// The highest `resident_bytes` has been since the process started.
     pub peak_resident_bytes: u64,
@@ -457,11 +458,48 @@ fn read_process_memory() -> Option<ServoProcessMemory> {
     }
 }
 
+#[cfg(target_os = "freebsd")]
+fn read_process_memory() -> Option<ServoProcessMemory> {
+    // SAFETY: All-zero bytes are valid values of these plain C structs; `sysctl` is
+    // given the struct's size and writes at most that many bytes.
+    unsafe {
+        let mut mib = [
+            libc::CTL_KERN,
+            libc::KERN_PROC,
+            libc::KERN_PROC_PID,
+            libc::getpid(),
+        ];
+        let mut info: libc::kinfo_proc = std::mem::zeroed();
+        let mut len = size_of::<libc::kinfo_proc>();
+        let status = libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            &mut info as *mut _ as *mut c_void,
+            &mut len,
+            std::ptr::null(),
+            0,
+        );
+        if status != 0 {
+            return None;
+        }
+        let page_size = libc::sysconf(libc::_SC_PAGESIZE).max(0) as u64;
+        let mut usage: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &mut usage);
+        Some(ServoProcessMemory {
+            resident_bytes: (info.ki_rssize.max(0) as u64) * page_size,
+            private_bytes: 0,
+            // ru_maxrss is in KiB on FreeBSD.
+            peak_resident_bytes: (usage.ru_maxrss.max(0) as u64) * 1024,
+        })
+    }
+}
+
 #[cfg(not(any(
     target_os = "windows",
     target_os = "linux",
     target_os = "android",
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "freebsd"
 )))]
 fn read_process_memory() -> Option<ServoProcessMemory> {
     None

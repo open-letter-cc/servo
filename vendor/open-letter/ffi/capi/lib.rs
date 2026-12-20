@@ -74,12 +74,12 @@ pub const SERVO_CAPI_FEATURE_MULTIPROCESS: u64 = 1 << 0;
 pub const SERVO_CAPI_FEATURE_EMBEDDER_REQUEST: u64 = 1 << 1;
 
 /// This build was compiled with SpiderMonkey's JIT spew (the `jitspew` Cargo feature,
-/// the workflow's `jitspew` input). Environment variables set before the engine starts
-/// then make SpiderMonkey write its JIT output: `IONFLAGS=bl-all` lists each function's
-/// bytecode as Baseline compiles it, `IONFLAGS=logs` writes each Ion compilation's
-/// passes (with the types it specialised on) to `ion.json` in the current directory,
-/// and `CACHEIR_LOGS=1` writes the inline caches' type feedback. Flags combine with
-/// commas, as in `IONFLAGS=bl-all,logs`. Release payloads leave this bit clear.
+/// the workflow's `jitspew` input). It provides `servo_webview_dump_functions` (with the
+/// preference `js_function_dump_enabled` on) and `servo_jit_spew_enable`, which turns
+/// the Ion log on for one process. SpiderMonkey's own `IONFLAGS` and `CACHEIR_LOGS`
+/// environment variables also work in such a build. Release payloads leave this bit
+/// clear. Compiled in but off, the spew is expected to cost little at run time (its
+/// checks run in the JIT compilers, not in generated code); measure before relying on it.
 pub const SERVO_CAPI_FEATURE_JITSPEW: u64 = 1 << 2;
 
 /// This build exports `servo_resource_request_respond`, by which a resource request
@@ -209,5 +209,55 @@ mod tests {
         assert_eq!(ServoEmbedderControlTag::HostRequest as u32, 5);
         assert_eq!(SERVO_EMBEDDER_CONTROL_PAGE_REQUEST, 1 << (4 - 1));
         assert_eq!(SERVO_EMBEDDER_CONTROL_HOST_REQUEST, 1 << (5 - 1));
+    }
+}
+
+/// Turns SpiderMonkey's Ion log on for this process, so that
+/// `servo_webview_dump_functions` can print Ion's form of each function. Call it once,
+/// before `servo_builder_build` creates the process's first engine: SpiderMonkey reads
+/// the setting when it starts, and it then holds for every engine in this process and
+/// for content processes started from it. Engines in other processes are unaffected,
+/// so run the privileged engine that needs it in its own process.
+///
+/// `flags` is NULL for the default, `logs-sync` (Ion's passes, written as each pass
+/// completes), or a comma-separated list of SpiderMonkey's `IONFLAGS` names, which
+/// should include `logs-sync` for the dump's Ion records. The log goes to a file named
+/// after the process id in SpiderMonkey's spew directory (the current directory on
+/// Windows, `/data/local/tmp` on Android, `/tmp` elsewhere).
+///
+/// This sets the process environment variables `IONFLAGS` and `ION_SPEW_BY_PID`, so it
+/// must be called before the process starts other threads that read the environment.
+///
+/// Returns 0, or -1, changing nothing, if this build has no JIT spew
+/// (`SERVO_CAPI_FEATURE_JITSPEW` clear) or `flags` is not valid UTF-8.
+///
+/// # Safety
+///
+/// `flags` must be NULL or a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_jit_spew_enable(flags: *const std::ffi::c_char) -> i32 {
+    let flags = if flags.is_null() {
+        "logs-sync"
+    } else {
+        // SAFETY: The caller guarantees a valid NUL-terminated string.
+        match unsafe { std::ffi::CStr::from_ptr(flags) }.to_str() {
+            Ok(flags) => flags,
+            Err(_) => return -1,
+        }
+    };
+    #[cfg(feature = "jitspew")]
+    {
+        // SAFETY: Documented above: called before the process starts other threads that
+        // read the environment.
+        unsafe {
+            std::env::set_var("IONFLAGS", flags);
+            std::env::set_var("ION_SPEW_BY_PID", "1");
+        }
+        0
+    }
+    #[cfg(not(feature = "jitspew"))]
+    {
+        let _ = flags;
+        -1
     }
 }

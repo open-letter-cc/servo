@@ -16,7 +16,9 @@ files = [
     # The fork's own separate files, under LicenseRef-OpenLetter-Tools-DAP (see
     # LICENSES/); tidy would demand the MPL header on them.
     "./components/script/dom/embedderrequest.rs",
+    "./components/script/dom/functiondump.rs",
     "./components/script_bindings/webidls/EmbedderRequest.webidl",
+    "./components/script_bindings/webidls/FunctionDump.webidl",
     "./ffi/capi-full/Cargo.toml",
     "./ffi/capi-full/README.md",
     "./ffi/capi-full/build.rs",
@@ -46,6 +48,8 @@ files = [
     # The embedder page-request namespace has no specification: it is this
     # fork's own, exposed behind a preference, and documented in the file.
     "./components/script_bindings/webidls/EmbedderRequest.webidl",
+    # Likewise the function dump namespace.
+    "./components/script_bindings/webidls/FunctionDump.webidl",
     "./components/shared/net/tests/parsable_mime/text",
     "./components/default-resources/resources/hsts_preload.fstmap",
     "./tests/wpt/meta/MANIFEST.json",

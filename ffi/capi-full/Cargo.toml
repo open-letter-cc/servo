@@ -62,8 +62,9 @@ dpi = { workspace = true }
 # For the Open Letter additions this crate compiles from ffi/capi and vendor/open-letter:
 # `servo_resource_request_respond` (http) and `servo_memory_report` (servo-base, serde_json).
 http = { workspace = true }
-# `servo_memory_report`: the callback type the engine answers on, and the JSON it is sent as.
-serde_json = { workspace = true }
+# `servo_memory_report`: the callback type the engine answers on, and the JSON it is sent as;
+# `servo_webview_dump_functions` keeps each record's field order (`preserve_order`).
+serde_json = { workspace = true, features = ["preserve_order"] }
 servo-base = { workspace = true }
 libc = { workspace = true }
 log = { workspace = true }

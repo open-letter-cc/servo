@@ -371,3 +371,132 @@ pub(super) unsafe fn script_from_raw(script_ptr: *const u8, script_len: usize) -
     let bytes = unsafe { std::slice::from_raw_parts(script_ptr, script_len) };
     std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
+
+// The Open Letter function dump.
+
+/// `status` in a [`ServoFunctionDumpCallback`] call: `record_ptr`/`record_len` hold one
+/// record.
+pub const SERVO_FUNCTION_DUMP_RECORD: i32 = 0;
+/// `status`: the dump is complete; no record is passed and no further call follows.
+pub const SERVO_FUNCTION_DUMP_DONE: i32 = 1;
+/// `status`: the dump is not available in this engine, because the preference
+/// `js_function_dump_enabled` is off or the build has no JIT spew
+/// (`SERVO_CAPI_FEATURE_JITSPEW`). The final call.
+pub const SERVO_FUNCTION_DUMP_UNAVAILABLE: i32 = -1;
+/// `status`: the dump failed (the page could not run it, or the engine could not list
+/// the functions). The final call.
+pub const SERVO_FUNCTION_DUMP_FAILED: i32 = -2;
+
+/// The callback of [`servo_webview_dump_functions`]. With `status`
+/// [`SERVO_FUNCTION_DUMP_RECORD`], `record_ptr`/`record_len` are one record as UTF-8
+/// JSON, borrowed for the duration of the call; with any other status they are NULL/0
+/// and the call is the last.
+pub type ServoFunctionDumpCallback = Option<
+    unsafe extern "C" fn(
+        record_ptr: *const u8,
+        record_len: usize,
+        status: i32,
+        user_data: *mut c_void,
+    ),
+>;
+
+/// Lists the functions the `WebView`'s top-level document has run, with each
+/// function's bytecode and the JIT tiers it has reached: one record per function per
+/// tier, delivered to `callback` one at a time, then a final call with
+/// [`SERVO_FUNCTION_DUMP_DONE`].
+///
+/// Each record is a UTF-8 JSON object with these fields, in this order:
+///
+/// ```json
+/// {"engine":"<commit>","script":"<url>","line":1,"column":1,"name":"add",
+///  "tier":"bytecode","types":[],"text":"..."}
+/// ```
+///
+/// - `engine` is the commit the engine was built from (`unknown` outside CI).
+/// - `script` is the script's URL, `line` and `column` are 1-based, and `name` is empty
+///   for an anonymous function or a top-level script.
+/// - `tier` is `bytecode` (always), `baseline` (once the Baseline JIT has compiled the
+///   function; its `text` is the same op listing and its `types` are empty in this
+///   version), or `ion` (once Ion has compiled it: `text` is the MIR of Ion's last
+///   pass and `types` the MIR types it specialised on, when [`servo_jit_spew_enable`]
+///   turned the Ion log on for this process before the engine started; otherwise both
+///   are empty).
+/// - `text` is canonical: offsets are relative to the function's start, no addresses
+///   appear, and Ion's blocks and values are numbered in order of first appearance.
+///   The same script, settings and engine give the same bytes.
+///
+/// Records come ordered by script, line, column, name and then tier. Only the
+/// top-level document's realm is listed, not its iframes'.
+///
+/// The engine must be a `jitspew` build (`SERVO_CAPI_FEATURE_JITSPEW`) with the
+/// preference `js_function_dump_enabled` on. That preference exposes the dump to the
+/// page's own script as `FunctionDump.dump()`, so turn it on only in an engine whose
+/// pages you trust, such as a privileged instance started for this work. Otherwise the
+/// only call is the final one, with [`SERVO_FUNCTION_DUMP_UNAVAILABLE`].
+///
+/// The dump runs on the page's script thread; `callback` is called on the thread that
+/// calls `servo_spin_event_loop`, after this function has returned, while the event loop
+/// is being spun. The existing `js_*` tier preferences still decide which tiers a
+/// function reaches.
+///
+/// Returns `true` if the dump was started, or `false`, calling nothing, if `callback` is
+/// null.
+///
+/// # Safety
+///
+/// - `webview` is a non-null pointer to a `WebView` previously returned by
+///   `servo_webview_builder_build` and not yet passed to `servo_webview_free`.
+/// - `callback` is safe to call with the signature shown, does not unwind across the
+///   FFI boundary, and `user_data` stays valid until its final call.
+/// - The call is made from the thread that created the `WebView`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_webview_dump_functions(
+    webview: *mut WebView,
+    callback: ServoFunctionDumpCallback,
+    user_data: *mut c_void,
+) -> bool {
+    assert!(!webview.is_null(), "webview pointer must not be null");
+    let Some(callback) = callback else {
+        return false;
+    };
+    // SAFETY: The caller upholds the requirements for `webview` documented above.
+    let webview = unsafe { &*webview };
+
+    // `null` when the interface is absent or the build has no spew; `undefined` on any
+    // other failure; otherwise the JSON array.
+    const SCRIPT: &str = "(() => {\
+        if (typeof FunctionDump === 'undefined') return null;\
+        try { return FunctionDump.dump(); }\
+        catch (e) { return e && e.name === 'NotSupportedError' ? null : undefined; }\
+    })()";
+
+    webview.evaluate_javascript(SCRIPT, move |result| {
+        let call = |record: Option<&str>, status: i32| {
+            let (ptr, len) = record.map_or((std::ptr::null(), 0), |r| (r.as_ptr(), r.len()));
+            // SAFETY: The caller upholds the requirements for `callback`; `record`
+            // outlives the call. A panic in the callback is not let unwind further.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                callback(ptr, len, status, user_data)
+            }));
+        };
+        match result {
+            Ok(servo_api::JSValue::String(json)) => {
+                match serde_json::from_str::<Vec<serde_json::Value>>(&json) {
+                    Ok(records) => {
+                        for record in &records {
+                            // `serde_json` keeps each record's field order here
+                            // (`preserve_order`).
+                            let record = record.to_string();
+                            call(Some(&record), SERVO_FUNCTION_DUMP_RECORD);
+                        }
+                        call(None, SERVO_FUNCTION_DUMP_DONE);
+                    },
+                    Err(_) => call(None, SERVO_FUNCTION_DUMP_FAILED),
+                }
+            },
+            Ok(servo_api::JSValue::Null) => call(None, SERVO_FUNCTION_DUMP_UNAVAILABLE),
+            _ => call(None, SERVO_FUNCTION_DUMP_FAILED),
+        }
+    });
+    true
+}
