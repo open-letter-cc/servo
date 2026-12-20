@@ -190,16 +190,18 @@ impl CSSRuleList {
         let parent_stylesheet = &*self.parent_stylesheet;
         parent_stylesheet.will_modify(cx.no_gc());
 
-        let dom_rule = CSSRule::new_specific(
-            cx,
-            window,
-            self.created_by_rule.as_deref(),
-            parent_stylesheet,
-            new_rule,
-        );
+        let dom_rule = open_letter::has_dom_interface(&new_rule).then(|| {
+            CSSRule::new_specific(
+                cx,
+                window,
+                self.created_by_rule.as_deref(),
+                parent_stylesheet,
+                new_rule,
+            )
+        });
         self.dom_rules
             .safe_borrow_mut(cx.no_gc())
-            .insert(index, MutNullableDom::new(Some(&*dom_rule)));
+            .insert(index, MutNullableDom::new(dom_rule.as_deref()));
         parent_stylesheet.notify_invalidations(cx.no_gc());
         Ok(idx)
     }
@@ -249,6 +251,9 @@ impl CSSRuleList {
     }
 
     pub(crate) fn item(&self, cx: &mut JSContext, idx: u32) -> Option<DomRoot<CSSRule>> {
+        if !self.open_letter_item_has_dom_interface(idx) {
+            return None;
+        }
         self.dom_rules.borrow().get(idx as usize).map(|rule| {
             rule.or_init(|| {
                 let parent_stylesheet = &self.parent_stylesheet;
@@ -310,6 +315,9 @@ impl CSSRuleList {
                     let Some(dom_rule) = dom_rule.get() else {
                         continue;
                     };
+                    if !open_letter::has_dom_interface(css_rule) {
+                        continue;
+                    }
                     dom_rule.update_rule(css_rule, guard);
                 }
             },
@@ -351,3 +359,6 @@ impl CSSRuleListMethods<crate::DomTypeHolder> for CSSRuleList {
         self.Item(cx, index)
     }
 }
+
+#[path = "../../../../vendor/open-letter/components/script/dom/css/cssrulelist.rs"]
+mod open_letter;
