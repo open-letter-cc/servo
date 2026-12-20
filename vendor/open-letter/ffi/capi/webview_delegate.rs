@@ -5,6 +5,9 @@
 
 #[allow(unused_imports)]
 use super::*;
+use std::cell::Cell;
+
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
 // Adding a field here changes this number. Update it deliberately, state the
 // new size in the specification as part of the ABI contract, and append new
@@ -139,6 +142,127 @@ pub(crate) struct ResourceRequestHook {
         user_data: *mut c_void,
     ) -> bool,
     pub(crate) user_data: *mut c_void,
+}
+
+/// A response the embedder supplied from inside a resource request callback, with
+/// `servo_resource_request_respond`. Everything is copied out of the embedder's memory.
+struct EmbedderResponse {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+thread_local! {
+    /// The request currently offered to a resource request callback on this thread,
+    /// or null outside one. `servo_resource_request_respond` accepts only this one.
+    static ACTIVE_RESOURCE_REQUEST: Cell<*const ServoResourceRequest> =
+        const { Cell::new(std::ptr::null()) };
+    /// The response given for the active request, if any.
+    static EMBEDDER_RESPONSE: RefCell<Option<EmbedderResponse>> = const { RefCell::new(None) };
+}
+
+/// Answers the request currently offered to a `ServoResourceRequestCallback` with a
+/// response the embedder supplies, instead of letting it go to the network or its
+/// scheme's handler. Call it only from inside that callback, with the `request` pointer
+/// the callback received, and then return `true` from the callback. The engine serves
+/// the response once the callback returns: the page sees `status`, `headers` and
+/// `body` exactly as if a server had sent them, and no connection is made.
+///
+/// Use it to serve files from memory or a local store, for example a tool's ES module
+/// and its wasm and data files under an origin the embedder reserves, such as
+/// `https://olre-tool.invalid/`. Module scripts and `fetch()` follow the usual CORS
+/// rules, so serve the document that imports them from the same origin, or send
+/// `Access-Control-Allow-Origin`. Always send a `Content-Type`: module scripts need a
+/// JavaScript type, and `WebAssembly.instantiateStreaming` needs `application/wasm`.
+///
+/// - `status` is the HTTP status code, 100 to 999.
+/// - `headers`/`headers_len` are the response headers, or NULL/0 for none. Names must
+///   be valid HTTP header names and values valid header values. A name may repeat.
+/// - `body_ptr`/`body_len` are the body, or NULL/0 for an empty body.
+///
+/// Everything is copied before this returns; the embedder keeps ownership of its
+/// memory. A second call for the same request replaces the first. If the callback
+/// returns `false`, the request is refused and the response is discarded.
+///
+/// Returns `true` if the response was accepted. Returns `false`, keeping nothing, if
+/// this is not called from inside a resource request callback for `request`, or if
+/// `status`, a header, or a pointer and length pair is invalid.
+///
+/// # Safety
+///
+/// `headers` must point to `headers_len` valid `ServoHttpHeader` values whose pointers
+/// are valid for their lengths, and `body_ptr` must be valid for `body_len` bytes, for
+/// the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_resource_request_respond(
+    request: *const ServoResourceRequest,
+    status: u16,
+    headers: *const ServoHttpHeader,
+    headers_len: usize,
+    body_ptr: *const u8,
+    body_len: usize,
+) -> bool {
+    if request.is_null() || ACTIVE_RESOURCE_REQUEST.get() != request {
+        return false;
+    }
+    let Ok(status) = StatusCode::from_u16(status) else {
+        return false;
+    };
+    if (headers.is_null() && headers_len != 0) || (body_ptr.is_null() && body_len != 0) {
+        return false;
+    }
+
+    let mut header_map = HeaderMap::new();
+    if headers_len != 0 {
+        // SAFETY: The caller guarantees `headers` points to `headers_len` values.
+        let headers = unsafe { std::slice::from_raw_parts(headers, headers_len) };
+        for header in headers {
+            if (header.name_ptr.is_null() && header.name_len != 0) ||
+                (header.value_ptr.is_null() && header.value_len != 0)
+            {
+                return false;
+            }
+            // SAFETY: The caller guarantees each pointer is valid for its length.
+            let (name, value) = unsafe {
+                (
+                    bytes_or_empty(header.name_ptr, header.name_len),
+                    bytes_or_empty(header.value_ptr, header.value_len),
+                )
+            };
+            let (Ok(name), Ok(value)) =
+                (HeaderName::from_bytes(name), HeaderValue::from_bytes(value))
+            else {
+                return false;
+            };
+            header_map.append(name, value);
+        }
+    }
+
+    // SAFETY: The caller guarantees `body_ptr` is valid for `body_len` bytes.
+    let body = unsafe { bytes_or_empty(body_ptr, body_len) }.to_vec();
+
+    EMBEDDER_RESPONSE.with_borrow_mut(|slot| {
+        *slot = Some(EmbedderResponse {
+            status,
+            headers: header_map,
+            body,
+        })
+    });
+    true
+}
+
+/// `len` bytes at `ptr`, or an empty slice when `len` is 0 (and `ptr` may be null).
+///
+/// # Safety
+///
+/// When `len` is not 0, `ptr` must be valid for `len` bytes for the returned lifetime.
+unsafe fn bytes_or_empty<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if len == 0 {
+        &[]
+    } else {
+        // SAFETY: Upheld by the caller.
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
 }
 
 /// Records that `webview_id` was built with a `ServoWebViewDelegate`, so that a
@@ -409,21 +533,35 @@ impl ServoWebViewDelegate {
         //
         // The callback is contracted not to unwind, but it is contained here anyway
         // so that a panicking embedder cannot unwind into Servo's event loop.
+        let c_request_ptr = &c_request as *const ServoResourceRequest;
+        let previous_request = ACTIVE_RESOURCE_REQUEST.replace(c_request_ptr);
+        let previous_response = EMBEDDER_RESPONSE.take();
         let allowed = panic::catch_unwind(AssertUnwindSafe(|| unsafe {
-            (hook.callback)(
-                &mut webview as *mut WebView,
-                &c_request as *const ServoResourceRequest,
-                hook.user_data,
-            )
+            (hook.callback)(&mut webview as *mut WebView, c_request_ptr, hook.user_data)
         }));
+        let response = EMBEDDER_RESPONSE.replace(previous_response);
+        ACTIVE_RESOURCE_REQUEST.set(previous_request);
 
-        match allowed {
+        match (allowed, response) {
+            // Allowed with a response from `servo_resource_request_respond`: serve it.
+            (Ok(true), Some(response)) => {
+                let url = load.request().url.clone().into_url();
+                let mut intercepted = load.intercept(
+                    WebResourceResponse::new(url)
+                        .status_code(response.status)
+                        .headers(response.headers),
+                );
+                if !response.body.is_empty() {
+                    intercepted.send_body_data(response.body);
+                }
+                intercepted.finish();
+            },
             // Dropping the load lets the request proceed untouched.
-            Ok(true) => {},
+            (Ok(true), None) => {},
             // Refused, or the embedder was asked and did not answer: fail the load as
-            // a network error. A panicking callback must not become a silent bypass,
-            // as for `request_navigation`.
-            Ok(false) | Err(..) => {
+            // a network error, discarding any response. A panicking callback must not
+            // become a silent bypass, as for `request_navigation`.
+            (Ok(false) | Err(..), _) => {
                 let url = load.request().url.clone().into_url();
                 load.intercept(WebResourceResponse::new(url)).cancel();
             },

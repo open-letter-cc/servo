@@ -73,6 +73,24 @@ pub const SERVO_CAPI_FEATURE_MULTIPROCESS: u64 = 1 << 0;
 /// its only job is distinguishing those builds from older ones that predate it.
 pub const SERVO_CAPI_FEATURE_EMBEDDER_REQUEST: u64 = 1 << 1;
 
+/// This build was compiled with SpiderMonkey's JIT spew (the `jitspew` Cargo feature,
+/// the workflow's `jitspew` input). Environment variables set before the engine starts
+/// then make SpiderMonkey write its JIT output: `IONFLAGS=bl-all` lists each function's
+/// bytecode as Baseline compiles it, `IONFLAGS=logs` writes each Ion compilation's
+/// passes (with the types it specialised on) to `ion.json` in the current directory,
+/// and `CACHEIR_LOGS=1` writes the inline caches' type feedback. Flags combine with
+/// commas, as in `IONFLAGS=bl-all,logs`. Release payloads leave this bit clear.
+pub const SERVO_CAPI_FEATURE_JITSPEW: u64 = 1 << 2;
+
+/// This build exports `servo_resource_request_respond`, by which a resource request
+/// callback answers a request with a status, headers and body of its own. Set in every
+/// build from the commit that added it onward.
+pub const SERVO_CAPI_FEATURE_RESOURCE_RESPONSE: u64 = 1 << 3;
+
+/// This build exports `servo_memory_report` and `servo_process_memory`. Set in every
+/// build from the commit that added them onward.
+pub const SERVO_CAPI_FEATURE_MEMORY_REPORT: u64 = 1 << 4;
+
 /// Returns a bitmask of the `SERVO_CAPI_FEATURE_*` bits this build was compiled with.
 ///
 /// Two payloads built from the same source with different features are the same set of
@@ -100,6 +118,13 @@ pub extern "C" fn servo_capi_build_features() -> u64 {
     }
 
     features |= SERVO_CAPI_FEATURE_EMBEDDER_REQUEST;
+    features |= SERVO_CAPI_FEATURE_RESOURCE_RESPONSE;
+    features |= SERVO_CAPI_FEATURE_MEMORY_REPORT;
+
+    #[cfg(feature = "jitspew")]
+    {
+        features |= SERVO_CAPI_FEATURE_JITSPEW;
+    }
 
     features
 }

@@ -42,6 +42,11 @@ jitspew = ["servo/jitspew"]
 # `clipboard.rs` carries a stub for those targets.
 dpi = { workspace = true }
 euclid = { workspace = true }
+# Header and status types for `servo_resource_request_respond`.
+http = { workspace = true }
+# `servo_memory_report`: the callback type the engine answers on, and the JSON it is sent as.
+serde_json = { workspace = true }
+servo-base = { workspace = true }
 libc = { workspace = true }
 log = { workspace = true }
 # TODO: We need 'baked-in-resources' as the `inventory` based `ResourceReader`
