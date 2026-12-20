@@ -13,8 +13,14 @@ use super::*;
 /// - `layout_css_container_queries_enabled`: on. Pages such as Google's results lay
 ///   out their grid columns inside `@container` rules; with the preference off those
 ///   rules are skipped and the grid collapses to one column without its margins.
+/// - `layout_css_aspect_ratio_enabled`: on. `aspect-ratio` on ordinary boxes, which
+///   such pages use to size cards and thumbnails.
+/// - `layout_css_anchor_positioning_enabled`: on. CSS anchor positioning; note that
+///   `@position-try` rules are not implemented yet and may crash layout.
 pub(super) fn apply_open_letter_defaults(preferences: &mut servo::Preferences) {
     preferences.layout_css_container_queries_enabled = true;
+    preferences.layout_css_aspect_ratio_enabled = true;
+    preferences.layout_css_anchor_positioning_enabled = true;
 }
 
 // Resource limits for the threads of one engine. Each is a named form of a preference
