@@ -279,7 +279,8 @@ unsafe impl Send for MemoryReportUserData {}
 /// made, it is called with NULL/0.
 ///
 /// Returns 0 if the report was asked for, or -1, calling nothing, if `callback` is null
-/// or the request could not be sent.
+/// or the channel the report comes back on could not be created. A 0 does not promise
+/// the callback: if the engine is shutting down and never answers, it is not called.
 ///
 /// # Safety
 ///
