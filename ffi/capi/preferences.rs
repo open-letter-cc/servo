@@ -27,7 +27,8 @@ const INVALID_PREFERENCE_NAME_MSG: &str = "Preference name must be a valid UTF8 
 /// the default values.
 #[unsafe(no_mangle)]
 pub extern "C" fn servo_preferences_create() -> *mut ServoPreferences {
-    let preferences = Box::new(servo::Preferences::default());
+    let mut preferences = Box::new(servo::Preferences::default());
+    open_letter::apply_open_letter_defaults(&mut preferences);
     Box::into_raw(preferences)
 }
 

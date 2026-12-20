@@ -6,6 +6,17 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Defaults this engine ships that differ from Servo's. Applied by
+/// `servo_preferences_create`, before the embedder sets anything, so the embedder can
+/// still turn each one off by name.
+///
+/// - `layout_css_container_queries_enabled`: on. Pages such as Google's results lay
+///   out their grid columns inside `@container` rules; with the preference off those
+///   rules are skipped and the grid collapses to one column without its margins.
+pub(super) fn apply_open_letter_defaults(preferences: &mut servo::Preferences) {
+    preferences.layout_css_container_queries_enabled = true;
+}
+
 // Resource limits for the threads of one engine. Each is a named form of a preference
 // that can also be set by name; these document the units and refuse values out of range.
 
