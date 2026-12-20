@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "mozjs_sys"
-version = "153.6.0-2"
+version = "153.8.0-0"
 authors = [
     "Mozilla",
     "The Servo Project Developers",
@@ -95,22 +95,22 @@ optional = true
 default-features = false
 
 [dependencies.mozjs_collator_glue]
-version = "=153.6.0"
+version = "=153.8.0"
 optional = true
 
 [dependencies.mozjs_locale_glue]
-version = "=153.6.0"
+version = "=153.8.0"
 optional = true
 
 [dependencies.mozjs_normalizer_glue]
-version = "=153.6.0"
+version = "=153.8.0"
 
 [dependencies.mozjs_properties_glue]
-version = "=153.6.0"
+version = "=153.8.0"
 optional = true
 
 [dependencies.mozjs_unicode_bidi_ffi]
-version = "=153.6.0"
+version = "=153.8.0"
 optional = true
 
 [build-dependencies.bindgen]

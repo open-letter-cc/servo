@@ -490,7 +490,7 @@ ipc-channel = { path = "vendor/motor-controller/third_party/ipc-channel" }
 # MPL-2.0 terms and LICENSE files. Drop this once a surfman release carries the
 # fix.
 surfman = { path = "third_party/surfman" }
-# mozjs_sys 153.6.0-2, verbatim from crates.io plus the Open Letter function dump:
+# mozjs_sys 153.8.0-0 (the version mozjs 0.28.0 locks), verbatim from crates.io plus the Open Letter function dump:
 # `src/openletter/` (our own files, LicenseRef-OpenLetter-Tools-DAP) and two lines in
 # build.rs that compile it. It is compiled only when SpiderMonkey is built from source
 # with the `jitspew` feature; every other build links the same prebuilt SpiderMonkey
