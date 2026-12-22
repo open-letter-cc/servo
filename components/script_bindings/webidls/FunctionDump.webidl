@@ -9,8 +9,12 @@
 // per JIT tier the function has reached, as the embedder's
 // `servo_webview_dump_functions` delivers them. It throws NotSupportedError in a build
 // without SpiderMonkey's JIT spew (the `jitspew` feature).
+//
+// Given a `WebAssembly.Instance`, it also lists that instance's functions, one record
+// per tier (`wasm-baseline`, `wasm-ion`), after the document's JavaScript functions.
+// It throws TypeError if the argument is not a `WebAssembly.Instance`.
 
 [Exposed=Window, Pref="js_function_dump_enabled"]
 namespace FunctionDump {
-  [Throws] DOMString dump();
+  [Throws] DOMString dump(optional object instance);
 };

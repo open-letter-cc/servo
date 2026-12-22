@@ -215,7 +215,9 @@ pub unsafe extern "C" fn servo_builder_set_event_loop_waker(
 ///
 /// Returns a newly allocated `Servo` handle. The ownership of the
 /// returned handle is transferred to the caller, who must free it with
-/// [`servo_free`]. The resulting `Servo` instance is tied to the thread
+/// [`servo_free`]. Returns NULL, building nothing, if the preferences ask for
+/// process-wide JIT switches that differ from an engine built earlier in this
+/// process (see `servo_last_engine_switch_conflict`). The resulting `Servo` instance is tied to the thread
 /// that called this function and must only be used from that thread.
 ///
 /// # Safety
@@ -234,6 +236,12 @@ pub unsafe extern "C" fn servo_builder_build(builder: *mut ServoBuilder) -> *mut
 
     if let Some(options) = builder.options.take() {
         rust_builder = rust_builder.opts(*options);
+    }
+
+    // Open Letter: refuse an engine whose process-wide JIT switches differ from the
+    // first engine's in this process (servo_last_engine_switch_conflict names them).
+    if !open_letter::claim_process_switches(builder.preferences.as_deref()) {
+        return std::ptr::null_mut();
     }
 
     if let Some(preferences) = builder.preferences.take() {

@@ -97,6 +97,16 @@ pub const SERVO_CAPI_FEATURE_MEMORY_REPORT: u64 = 1 << 4;
 /// Set in every build from the commit that added them onward.
 pub const SERVO_CAPI_FEATURE_ENGINE_SWITCHES: u64 = 1 << 5;
 
+/// This build exports the JIT switches, set per engine start through preferences:
+/// `servo_preferences_set_jit_spew_channels`, `servo_preferences_set_wasm_spew`,
+/// `servo_preferences_set_wasm_baseline_dump`, `servo_preferences_set_wasm_tier_up_sync`,
+/// `servo_preferences_set_wasm_baseline`, `servo_preferences_set_wasm_ion` and
+/// `servo_preferences_set_js_ion`, with `servo_last_engine_switch_conflict`, and
+/// `FunctionDump.dump(instance)` lists a WebAssembly instance's functions. Set in every
+/// build from the commit that added them onward; the spew and tier-up switches work only
+/// where `SERVO_CAPI_FEATURE_JITSPEW` is also set.
+pub const SERVO_CAPI_FEATURE_JIT_SWITCHES: u64 = 1 << 6;
+
 /// Returns a bitmask of the `SERVO_CAPI_FEATURE_*` bits this build was compiled with.
 ///
 /// Two payloads built from the same source with different features are the same set of
@@ -127,6 +137,7 @@ pub extern "C" fn servo_capi_build_features() -> u64 {
     features |= SERVO_CAPI_FEATURE_RESOURCE_RESPONSE;
     features |= SERVO_CAPI_FEATURE_MEMORY_REPORT;
     features |= SERVO_CAPI_FEATURE_ENGINE_SWITCHES;
+    features |= SERVO_CAPI_FEATURE_JIT_SWITCHES;
 
     #[cfg(feature = "jitspew")]
     {
@@ -191,7 +202,13 @@ mod tests {
         assert_ne!(features & crate::SERVO_CAPI_FEATURE_EMBEDDER_REQUEST, 0);
 
         // No bit outside the defined set.
-        let known = crate::SERVO_CAPI_FEATURE_MULTIPROCESS | crate::SERVO_CAPI_FEATURE_EMBEDDER_REQUEST;
+        let known = crate::SERVO_CAPI_FEATURE_MULTIPROCESS |
+            crate::SERVO_CAPI_FEATURE_EMBEDDER_REQUEST |
+            crate::SERVO_CAPI_FEATURE_JITSPEW |
+            crate::SERVO_CAPI_FEATURE_RESOURCE_RESPONSE |
+            crate::SERVO_CAPI_FEATURE_MEMORY_REPORT |
+            crate::SERVO_CAPI_FEATURE_ENGINE_SWITCHES |
+            crate::SERVO_CAPI_FEATURE_JIT_SWITCHES;
         assert_eq!(features & !known, 0);
     }
 
@@ -247,10 +264,26 @@ pub unsafe extern "C" fn servo_jit_spew_enable(flags: *const std::ffi::c_char) -
             Err(_) => return -1,
         }
     };
+    // SAFETY: Documented above: called before the process starts other threads that
+    // read the environment.
+    if unsafe { set_ion_flags(flags) } { 0 } else { -1 }
+}
+
+/// Sets `IONFLAGS` to `flags` and `ION_SPEW_BY_PID` for this process and the content
+/// processes it starts later, in the OS environment and, on Windows, the C runtime's
+/// copy that SpiderMonkey reads. False, changing nothing, in a build without the JIT
+/// spew or if `flags` holds a NUL.
+///
+/// # Safety
+///
+/// No other thread may be reading the environment.
+unsafe fn set_ion_flags(flags: &str) -> bool {
     #[cfg(feature = "jitspew")]
     {
-        // SAFETY: Documented above: called before the process starts other threads that
-        // read the environment.
+        if flags.contains('\0') {
+            return false;
+        }
+        // SAFETY: The caller guarantees no other thread reads the environment.
         unsafe {
             std::env::set_var("IONFLAGS", flags);
             std::env::set_var("ION_SPEW_BY_PID", "1");
@@ -263,7 +296,7 @@ pub unsafe extern "C" fn servo_jit_spew_enable(flags: *const std::ffi::c_char) -
                 fn _putenv_s(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
             }
             let Ok(value) = std::ffi::CString::new(flags) else {
-                return -1;
+                return false;
             };
             // SAFETY: Both arguments are valid NUL-terminated strings.
             unsafe {
@@ -271,11 +304,115 @@ pub unsafe extern "C" fn servo_jit_spew_enable(flags: *const std::ffi::c_char) -
                 _putenv_s(c"ION_SPEW_BY_PID".as_ptr(), c"1".as_ptr());
             }
         }
-        0
+        true
     }
     #[cfg(not(feature = "jitspew"))]
     {
         let _ = flags;
-        -1
+        false
+    }
+}
+
+/// The process-wide JIT switches of the first engine built in this process. SpiderMonkey
+/// and Servo's preferences are process-wide, so later engines must ask for the same.
+static PROCESS_SWITCHES: std::sync::Mutex<Option<Vec<(&'static str, String)>>> =
+    std::sync::Mutex::new(None);
+
+/// The names the last refused `servo_builder_build` found in conflict, NUL-terminated.
+static LAST_SWITCH_CONFLICT: std::sync::Mutex<Option<std::ffi::CString>> =
+    std::sync::Mutex::new(None);
+
+/// The switches named as their C setters name them, with their values in `preferences`.
+fn process_switches(preferences: &servo_api::Preferences) -> Vec<(&'static str, String)> {
+    vec![
+        ("jit_spew_channels", preferences.js_jit_spew_channels.clone()),
+        ("wasm_spew", preferences.js_wasm_spew_enabled.to_string()),
+        (
+            "wasm_spew_cap_bytes",
+            if preferences.js_wasm_spew_enabled {
+                preferences.js_wasm_spew_cap_bytes.to_string()
+            } else {
+                String::new()
+            },
+        ),
+        ("wasm_baseline_dump", preferences.js_wasm_baseline_dump_enabled.to_string()),
+        ("wasm_tier_up_sync", preferences.js_wasm_tier_up_synchronous.to_string()),
+        ("wasm_baseline", preferences.js_wasm_baseline_enabled.to_string()),
+        ("wasm_ion", preferences.js_wasm_ion_enabled.to_string()),
+        ("js_ion", preferences.js_ion_enabled.to_string()),
+        ("function_dump", preferences.js_function_dump_enabled.to_string()),
+    ]
+}
+
+/// Called by `servo_builder_build` before it builds an engine. The first engine in the
+/// process fixes the process-wide JIT switches, and its JIT spew channels are put in the
+/// environment; a later engine asking for other values is refused, and the names that
+/// differ are kept for `servo_last_engine_switch_conflict`.
+pub(crate) fn claim_process_switches(preferences: Option<&servo_api::Preferences>) -> bool {
+    let default_preferences;
+    let preferences = match preferences {
+        Some(preferences) => preferences,
+        None => {
+            // `servo_builder_build` without preferences builds with Servo's defaults.
+            default_preferences = servo_api::Preferences::default();
+            &default_preferences
+        },
+    };
+    let asked = process_switches(preferences);
+    let mut fixed = PROCESS_SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+    match fixed.as_ref() {
+        None => {
+            if !preferences.js_jit_spew_channels.is_empty() {
+                // SAFETY: Engines are built on the embedder's thread before the engine's
+                // own threads exist; nothing else reads the environment yet.
+                if !unsafe { set_ion_flags(&preferences.js_jit_spew_channels) } {
+                    record_conflict("jit_spew_channels");
+                    return false;
+                }
+            }
+            *fixed = Some(asked);
+            true
+        },
+        Some(first) => {
+            let differing: Vec<&str> = first
+                .iter()
+                .zip(&asked)
+                .filter(|(a, b)| a.1 != b.1)
+                .map(|(a, _)| a.0)
+                .collect();
+            if differing.is_empty() {
+                return true;
+            }
+            let names = differing.join(", ");
+            log::error!(
+                "engine refused: these process-wide switches differ from the first engine's: {names}"
+            );
+            record_conflict(&names);
+            false
+        },
+    }
+}
+
+fn record_conflict(names: &str) {
+    if let Ok(names) = std::ffi::CString::new(names) {
+        *LAST_SWITCH_CONFLICT.lock().unwrap_or_else(|e| e.into_inner()) = Some(names);
+    }
+}
+
+/// The names of the switches that made the last `servo_builder_build` return NULL,
+/// separated by `", "`, such as `"wasm_spew, js_ion"`: process-wide switches that differ
+/// from the first engine's in this process, or `jit_spew_channels` when the channels
+/// could not be set. Empty if no build has been refused. The string stays valid until
+/// the next `servo_builder_build` call; copy it before making one.
+#[unsafe(no_mangle)]
+pub extern "C" fn servo_last_engine_switch_conflict() -> *const std::ffi::c_char {
+    match LAST_SWITCH_CONFLICT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        // The `CString` stays in the static, unchanged until the next refused build.
+        Some(names) => names.as_ptr(),
+        None => c"".as_ptr(),
     }
 }

@@ -217,3 +217,190 @@ pub unsafe extern "C" fn servo_preferences_set_shared_memory(
     preferences.js_shared_memory_enabled = enabled;
     0
 }
+
+// JIT switches for the stamp engines, fixed when the engine is built (see
+// `SERVO_CAPI_FEATURE_JIT_SWITCHES`). SpiderMonkey keeps these per process: the first
+// engine built in a process fixes them for every engine in it and for its content
+// processes, and `servo_builder_build` refuses a later engine asking for other values
+// (`servo_last_engine_switch_conflict` names them). A spew or tier-up switch turned on
+// in a build without the JIT spew (`SERVO_CAPI_FEATURE_JITSPEW` clear) is refused here
+// with -1, changing nothing, so the embedder can name the switch it asked for.
+
+/// Sets SpiderMonkey's JIT spew channels (`IONFLAGS`, for example `logs` or
+/// `logs,codegen`) for engines built with `preferences`; the first engine in the
+/// process puts them in the environment its content processes inherit. NULL or an empty
+/// string leaves the channels alone (the default). This replaces
+/// `servo_jit_spew_enable`, which keeps working.
+///
+/// Returns 0, or -1, changing nothing, if `channels` is not valid UTF-8 or is not empty
+/// in a build without the JIT spew.
+///
+/// # Safety
+///
+/// As for [`servo_preferences_set_function_dump`]; `channels` is NULL or a valid
+/// NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_preferences_set_jit_spew_channels(
+    preferences: *mut ServoPreferences,
+    channels: *const std::ffi::c_char,
+) -> i32 {
+    assert!(!preferences.is_null(), "preferences pointer must not be null");
+    let channels = if channels.is_null() {
+        ""
+    } else {
+        // SAFETY: The caller guarantees a valid NUL-terminated string.
+        match unsafe { std::ffi::CStr::from_ptr(channels) }.to_str() {
+            Ok(channels) => channels,
+            Err(_) => return -1,
+        }
+    };
+    if !channels.is_empty() && !cfg!(feature = "jitspew") {
+        return -1;
+    }
+    // SAFETY: The caller upholds the requirements for `preferences` documented above.
+    unsafe { &mut *preferences }.js_jit_spew_channels = channels.to_owned();
+    0
+}
+
+/// Keeps WebAssembly Ion compilations in the in-memory Ion log for engines built with
+/// `preferences`, so `FunctionDump.dump(instance)` gives `wasm-ion` records with Ion's
+/// form (preference `js_wasm_spew_enabled`, off by default). At most `cap_bytes` of wasm
+/// compilations are kept, later ones dropped; 0 means the default, 16 MiB. Turning it on
+/// also keeps the Ion log itself (as `servo_preferences_set_function_dump` does) but
+/// does not expose `FunctionDump`: that still takes the function dump switch.
+///
+/// Returns 0, or -1, changing nothing, if `enabled` in a build without the JIT spew or
+/// if `cap_bytes` exceeds `i64::MAX`.
+///
+/// # Safety
+///
+/// As for [`servo_preferences_set_function_dump`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_preferences_set_wasm_spew(
+    preferences: *mut ServoPreferences,
+    enabled: bool,
+    cap_bytes: u64,
+) -> i32 {
+    assert!(!preferences.is_null(), "preferences pointer must not be null");
+    if enabled && !cfg!(feature = "jitspew") {
+        return -1;
+    }
+    let cap = if cap_bytes == 0 { 16 * 1024 * 1024 } else { cap_bytes };
+    let Ok(cap) = i64::try_from(cap) else {
+        return -1;
+    };
+    // SAFETY: The caller upholds the requirements for `preferences` documented above.
+    let preferences = unsafe { &mut *preferences };
+    preferences.js_wasm_spew_enabled = enabled;
+    preferences.js_wasm_spew_cap_bytes = cap;
+    0
+}
+
+/// Adds `wasm-baseline` records, each function's baseline machine code disassembled
+/// with addresses masked, to `FunctionDump.dump(instance)` for engines built with
+/// `preferences` (preference `js_wasm_baseline_dump_enabled`, off by default). The text
+/// is stable for one engine on one machine; it differs across CPUs.
+///
+/// Returns 0, or -1, changing nothing, if `enabled` in a build without the JIT spew.
+///
+/// # Safety
+///
+/// As for [`servo_preferences_set_function_dump`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_preferences_set_wasm_baseline_dump(
+    preferences: *mut ServoPreferences,
+    enabled: bool,
+) -> i32 {
+    assert!(!preferences.is_null(), "preferences pointer must not be null");
+    if enabled && !cfg!(feature = "jitspew") {
+        return -1;
+    }
+    // SAFETY: The caller upholds the requirements for `preferences` documented above.
+    unsafe { &mut *preferences }.js_wasm_baseline_dump_enabled = enabled;
+    0
+}
+
+/// Makes WebAssembly tier-up compile on the thread that asks for it rather than in the
+/// background (SpiderMonkey's `wasm_lazy_tiering_synchronous`; preference
+/// `js_wasm_tier_up_synchronous`, off by default), so a function's tier at a given call
+/// is the same on every run.
+///
+/// Returns 0, or -1, changing nothing, if `enabled` in a build without the JIT spew:
+/// only a SpiderMonkey built from source can be given this setting.
+///
+/// # Safety
+///
+/// As for [`servo_preferences_set_function_dump`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_preferences_set_wasm_tier_up_sync(
+    preferences: *mut ServoPreferences,
+    enabled: bool,
+) -> i32 {
+    assert!(!preferences.is_null(), "preferences pointer must not be null");
+    if enabled && !cfg!(feature = "jitspew") {
+        return -1;
+    }
+    // SAFETY: The caller upholds the requirements for `preferences` documented above.
+    unsafe { &mut *preferences }.js_wasm_tier_up_synchronous = enabled;
+    0
+}
+
+/// Turns WebAssembly's baseline compiler on or off for engines built with `preferences`
+/// (preference `js_wasm_baseline_enabled`, on by default). With both this and
+/// `servo_preferences_set_wasm_ion` off, `WebAssembly` is unavailable. Works in every
+/// build.
+///
+/// Returns 0.
+///
+/// # Safety
+///
+/// As for [`servo_preferences_set_function_dump`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_preferences_set_wasm_baseline(
+    preferences: *mut ServoPreferences,
+    enabled: bool,
+) -> i32 {
+    assert!(!preferences.is_null(), "preferences pointer must not be null");
+    // SAFETY: The caller upholds the requirements for `preferences` documented above.
+    unsafe { &mut *preferences }.js_wasm_baseline_enabled = enabled;
+    0
+}
+
+/// Turns WebAssembly's optimizing compiler (Ion) on or off for engines built with
+/// `preferences` (preference `js_wasm_ion_enabled`, on by default). Works in every
+/// build.
+///
+/// Returns 0.
+///
+/// # Safety
+///
+/// As for [`servo_preferences_set_function_dump`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_preferences_set_wasm_ion(
+    preferences: *mut ServoPreferences,
+    enabled: bool,
+) -> i32 {
+    assert!(!preferences.is_null(), "preferences pointer must not be null");
+    // SAFETY: The caller upholds the requirements for `preferences` documented above.
+    unsafe { &mut *preferences }.js_wasm_ion_enabled = enabled;
+    0
+}
+
+/// Turns JavaScript's optimizing compiler (Ion) on or off for engines built with
+/// `preferences` (preference `js_ion_enabled`, on by default). Works in every build.
+///
+/// Returns 0.
+///
+/// # Safety
+///
+/// As for [`servo_preferences_set_function_dump`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_preferences_set_js_ion(
+    preferences: *mut ServoPreferences,
+    enabled: bool,
+) -> i32 {
+    assert!(!preferences.is_null(), "preferences pointer must not be null");
+    // SAFETY: The caller upholds the requirements for `preferences` documented above.
+    unsafe { &mut *preferences }.js_ion_enabled = enabled;
+    0
+}

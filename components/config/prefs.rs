@@ -307,6 +307,23 @@ pub struct Preferences {
     /// every engine in this process and its content processes. Off by default; only in
     /// a `jitspew` build does it do anything.
     pub js_ion_spew_enabled: bool,
+    /// SpiderMonkey JIT spew channels (`IONFLAGS`) for this process and its content
+    /// processes, set when the first engine starts. Empty (the default) leaves them alone.
+    /// Only a `jitspew` build has the channels.
+    pub js_jit_spew_channels: String,
+    /// Keeps WebAssembly Ion compilations in the in-memory Ion log, for the function
+    /// dump's `wasm-ion` records. Off by default; only in a `jitspew` build.
+    pub js_wasm_spew_enabled: bool,
+    /// The most bytes of WebAssembly compilations the in-memory Ion log keeps; later ones
+    /// are dropped and counted.
+    pub js_wasm_spew_cap_bytes: i64,
+    /// Adds `wasm-baseline` records (masked machine-code disassembly) to the function
+    /// dump. Off by default; only in a `jitspew` build.
+    pub js_wasm_baseline_dump_enabled: bool,
+    /// Compiles WebAssembly tier-up on the thread that asked for it instead of in the
+    /// background, so a run's tiers are the same every time. Off by default; only in a
+    /// `jitspew` build.
+    pub js_wasm_tier_up_synchronous: bool,
     pub js_baseline_jit_enabled: bool,
     pub js_baseline_jit_unsafe_eager_compilation_enabled: bool,
     pub js_ion_enabled: bool,
@@ -605,6 +622,11 @@ impl Preferences {
             js_disable_jit: false,
             js_function_dump_enabled: false,
             js_ion_spew_enabled: false,
+            js_jit_spew_channels: String::new(),
+            js_wasm_spew_enabled: false,
+            js_wasm_spew_cap_bytes: 16 * 1024 * 1024,
+            js_wasm_baseline_dump_enabled: false,
+            js_wasm_tier_up_synchronous: false,
             js_ion_enabled: true,
             js_ion_unsafe_eager_compilation_enabled: false,
             // The layout system currently does not work with compacting GC, so it is disabled by default.

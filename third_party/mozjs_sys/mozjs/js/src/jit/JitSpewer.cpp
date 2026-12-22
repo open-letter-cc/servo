@@ -34,9 +34,11 @@ using namespace js::jit;
 using namespace js::jitspew::detail;
 
 // Open Letter hook: when set, each finished Ion compilation's log is handed to it
-// instead of the log file. Set by third_party/mozjs_sys/src/openletter (Open Letter
-// licence), which owns the buffer.
-extern "C" void (*open_letter_ion_spew_hook)(js::LSprinter& compilation) = nullptr;
+// instead of the log file, with the module's metadata for a wasm compilation (null
+// for JavaScript). Set by third_party/mozjs_sys/src/openletter (Open Letter licence),
+// which owns the buffer.
+extern "C" void (*open_letter_ion_spew_hook)(
+    js::LSprinter& compilation, const js::wasm::CodeMetadata* wasmCodeMeta) = nullptr;
 
 class JitSpewGraphOutput {
  private:
@@ -295,7 +297,8 @@ JitSpewGraphSpewer::JitSpewGraphSpewer(TempAllocator* alloc,
                                        const wasm::CodeMetadata* wasmCodeMeta)
     : graph_(nullptr),
       jsonPrinter_(alloc->lifoAlloc()),
-      graphSpewer_(jsonPrinter_, wasmCodeMeta) {}
+      graphSpewer_(jsonPrinter_, wasmCodeMeta),
+      wasmCodeMeta_(wasmCodeMeta) {}
 
 void JitSpewGraphSpewer::init(MIRGraph* graph, JSScript* function) {
   MOZ_ASSERT(!isSpewing());
@@ -363,7 +366,7 @@ void JitSpewGraphSpewer::endFunction() {
   graphSpewer_.endFunction();
 
   if (open_letter_ion_spew_hook) {  // Open Letter: hand the compilation to the hook.
-    open_letter_ion_spew_hook(jsonPrinter_);
+    open_letter_ion_spew_hook(jsonPrinter_, wasmCodeMeta_);
   } else {
     jitSpewGraphOutput.endFunction(this);
   }

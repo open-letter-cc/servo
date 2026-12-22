@@ -49,6 +49,8 @@ class JitSpewGraphSpewer {
   MIRGraph* graph_;
   LSprinter jsonPrinter_;
   GraphSpewer graphSpewer_;
+  // Open Letter: the module of a wasm compilation, handed to the spew hook.
+  const wasm::CodeMetadata* wasmCodeMeta_;
 
  public:
   explicit JitSpewGraphSpewer(TempAllocator* alloc,

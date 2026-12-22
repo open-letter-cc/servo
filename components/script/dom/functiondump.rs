@@ -25,32 +25,49 @@
 //! blocks and values are renumbered in order of first appearance, so the same script,
 //! settings and engine give the same bytes.
 //!
+//! `dump(instance)`, given a `WebAssembly.Instance`, also lists that instance's
+//! functions after the JavaScript ones, in function index order, one record per tier:
+//!
+//! - `wasm-baseline`: present once the function has baseline code. `text` is its machine
+//!   code, disassembled and masked, when the `js_wasm_baseline_dump_enabled` preference
+//!   is on, and empty otherwise.
+//! - `wasm-ion`: present once Ion has compiled the function. `text` and `types` are as
+//!   for `ion`, from the in-memory Ion log, when `js_wasm_spew_enabled` is on (up to
+//!   `js_wasm_spew_cap_bytes`), and empty otherwise.
+//!
+//! A wasm record's `script` is the module's URL, `line` and `column` are 0, `name` is
+//! the function's name from the module's name section (empty if none), and it ends with
+//! `func_index`.
+//!
 //! The data comes from SpiderMonkey's JIT spew build (the `jitspew` feature), through
-//! `open_letter_dump_functions` in third_party/mozjs_sys/src/openletter. Without it,
-//! `dump()` throws NotSupportedError.
+//! `open_letter_dump_functions` and `open_letter_dump_wasm` in
+//! third_party/mozjs_sys/src/openletter. Without it, `dump()` throws NotSupportedError.
 
+use js::jsapi::JSObject;
 use js::realm::CurrentRealm;
 
 use crate::dom::bindings::codegen::Bindings::FunctionDumpBinding::FunctionDumpMethods;
-use crate::dom::bindings::error::{Error, Fallible};
+#[cfg(not(feature = "jitspew"))]
+use crate::dom::bindings::error::Error;
+use crate::dom::bindings::error::Fallible;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::types::Window;
 
 pub(crate) struct FunctionDump {}
 
 impl FunctionDumpMethods<crate::DomTypeHolder> for FunctionDump {
-    fn Dump(cx: &mut CurrentRealm, _window: &Window) -> Fallible<DOMString> {
+    fn Dump(
+        cx: &mut CurrentRealm,
+        _window: &Window,
+        instance: Option<*mut JSObject>,
+    ) -> Fallible<DOMString> {
         #[cfg(feature = "jitspew")]
         {
-            imp::dump(cx)
-                .map(DOMString::from)
-                .ok_or(Error::Operation(Some(String::from(
-                    "the engine could not list this document's functions",
-                ))))
+            imp::dump(cx, instance)
         }
         #[cfg(not(feature = "jitspew"))]
         {
-            let _ = cx;
+            let _ = (cx, instance);
             Err(Error::NotSupported(Some(String::from(
                 "this engine was built without SpiderMonkey's JIT spew",
             ))))
@@ -58,13 +75,26 @@ impl FunctionDumpMethods<crate::DomTypeHolder> for FunctionDump {
     }
 }
 
-/// Turns on the in-memory Ion log for this process when the `js_ion_spew_enabled`
-/// preference is on. Called as each script runtime starts; safe to call repeatedly.
-/// Does nothing in a build without the JIT spew.
+/// Applies this process's JIT switches from the preferences: the in-memory Ion log
+/// (`js_ion_spew_enabled`, or `js_wasm_spew_enabled`, which needs it), WebAssembly in
+/// that log with its cap, and synchronous WebAssembly tier-up. Called as each script
+/// runtime starts; safe to call repeatedly. Does nothing in a build without the JIT
+/// spew, where the engine's C API refuses these switches by name.
 pub(crate) fn start_ion_spew_if_enabled() {
     #[cfg(feature = "jitspew")]
-    if servo_config::pref!(js_ion_spew_enabled) {
-        imp::enable_ion_spew();
+    {
+        use servo_config::pref;
+        let wasm_spew = pref!(js_wasm_spew_enabled);
+        if pref!(js_ion_spew_enabled) || wasm_spew {
+            imp::enable_ion_spew();
+        }
+        let cap = u64::try_from(pref!(js_wasm_spew_cap_bytes)).unwrap_or(0);
+        if !imp::configure_wasm_spew(wasm_spew, cap) {
+            log::warn!("WebAssembly spew was already configured otherwise in this process");
+        }
+        if pref!(js_wasm_tier_up_synchronous) {
+            imp::wasm_tier_up_synchronous(true);
+        }
     }
 }
 
@@ -74,8 +104,12 @@ pub(crate) fn start_ion_spew_if_enabled() {
 mod imp {
     use std::ffi::c_void;
 
+    use js::jsapi::JSObject;
     use js::realm::CurrentRealm;
     use serde_json::{Map, Value, json};
+
+    use crate::dom::bindings::error::{Error, Fallible};
+    use crate::dom::bindings::str::DOMString;
 
     const TIER_BASELINE: u32 = 1 << 0;
     const TIER_ION: u32 = 1 << 1;
@@ -104,6 +138,81 @@ mod imp {
             user_data: *mut c_void,
         );
         fn open_letter_ion_spew_enable();
+        fn open_letter_wasm_spew_configure(enabled: bool, cap_bytes: u64) -> bool;
+        fn open_letter_wasm_tier_up_synchronous(enabled: bool);
+        fn open_letter_dump_wasm(
+            cx: *mut js::jsapi::JSContext,
+            instance: *mut JSObject,
+            baseline_text: bool,
+            callback: WasmFunctionCallback,
+            user_data: *mut c_void,
+        ) -> bool;
+    }
+
+    const WASM_TIER_BASELINE: u32 = 1 << 0;
+    const WASM_TIER_ION: u32 = 1 << 1;
+
+    type WasmFunctionCallback = unsafe extern "C" fn(
+        user_data: *mut c_void,
+        module_number: u32,
+        url: *const u8,
+        url_len: usize,
+        func_index: u32,
+        name: *const u8,
+        name_len: usize,
+        tiers: u32,
+        baseline: *const u8,
+        baseline_len: usize,
+    );
+
+    /// Turns WebAssembly in the in-memory Ion log on or off, with its cap; false if this
+    /// process had already configured it otherwise.
+    pub(crate) fn configure_wasm_spew(enabled: bool, cap_bytes: u64) -> bool {
+        // SAFETY: Plain values; safe to call from any thread.
+        unsafe { open_letter_wasm_spew_configure(enabled, cap_bytes) }
+    }
+
+    /// Makes WebAssembly tier-up synchronous for this process.
+    pub(crate) fn wasm_tier_up_synchronous(enabled: bool) {
+        // SAFETY: Sets one process-wide SpiderMonkey preference.
+        unsafe { open_letter_wasm_tier_up_synchronous(enabled) };
+    }
+
+    struct WasmFunction {
+        module_number: u32,
+        url: String,
+        func_index: u32,
+        name: String,
+        tiers: u32,
+        baseline: String,
+    }
+
+    unsafe extern "C" fn collect_wasm(
+        user_data: *mut c_void,
+        module_number: u32,
+        url: *const u8,
+        url_len: usize,
+        func_index: u32,
+        name: *const u8,
+        name_len: usize,
+        tiers: u32,
+        baseline: *const u8,
+        baseline_len: usize,
+    ) {
+        // SAFETY: `user_data` is the `Vec<WasmFunction>` passed by `dump`, and every
+        // pointer is valid for its length for this call, as `open_letter_dump_wasm`
+        // documents.
+        unsafe {
+            let functions = &mut *(user_data as *mut Vec<WasmFunction>);
+            functions.push(WasmFunction {
+                module_number,
+                url: text(url, url_len),
+                func_index,
+                name: text(name, name_len),
+                tiers,
+                baseline: text(baseline, baseline_len),
+            });
+        }
     }
 
     /// Turns the in-memory Ion log on for this process (idempotent). Called when a
@@ -163,7 +272,82 @@ mod imp {
         }
     }
 
-    pub(super) fn dump(cx: &mut CurrentRealm) -> Option<String> {
+    pub(super) fn dump(
+        cx: &mut CurrentRealm,
+        instance: Option<*mut JSObject>,
+    ) -> Fallible<DOMString> {
+        let mut records = list(cx).ok_or(Error::Operation(Some(String::from(
+            "the engine could not list this document's functions",
+        ))))?;
+        if let Some(instance) = instance {
+            let mut functions: Vec<WasmFunction> = Vec::new();
+            let baseline_text = servo_config::pref!(js_wasm_baseline_dump_enabled);
+            // SAFETY: `cx` is the current context on this thread; `instance` is a live
+            // object from the caller's arguments; `collect_wasm` matches the callback
+            // type and `functions` outlives the call.
+            let listed = unsafe {
+                open_letter_dump_wasm(
+                    cx.raw_cx(),
+                    instance,
+                    baseline_text,
+                    collect_wasm,
+                    &mut functions as *mut Vec<WasmFunction> as *mut c_void,
+                )
+            };
+            if !listed {
+                return Err(Error::Type(
+                    c"the argument is not a WebAssembly.Instance".to_owned(),
+                ));
+            }
+            let ion_log = IonLog::read();
+            let engine = option_env!("GITHUB_SHA").unwrap_or("unknown");
+            for function in &functions {
+                if function.tiers & WASM_TIER_BASELINE != 0 {
+                    let text = scrub_addresses(&function.baseline);
+                    records.push(wasm_record(engine, function, "wasm-baseline", Vec::new(), text));
+                }
+                if function.tiers & WASM_TIER_ION != 0 {
+                    let (types, text) = ion_log
+                        .as_ref()
+                        .filter(|_| function.module_number != 0)
+                        .and_then(|log| {
+                            log.named(&format!(
+                                "wasm-m{}-func{}",
+                                function.module_number, function.func_index
+                            ))
+                        })
+                        .unwrap_or_default();
+                    records.push(wasm_record(engine, function, "wasm-ion", types, text));
+                }
+            }
+        }
+        serde_json::to_string(&Value::Array(records))
+            .map(DOMString::from)
+            .map_err(|_| Error::Operation(None))
+    }
+
+    fn wasm_record(
+        engine: &str,
+        function: &WasmFunction,
+        tier: &str,
+        types: Vec<String>,
+        text: String,
+    ) -> Value {
+        let mut record = Map::new();
+        record.insert("engine".into(), json!(engine));
+        record.insert("script".into(), json!(function.url));
+        record.insert("line".into(), json!(0));
+        record.insert("column".into(), json!(0));
+        record.insert("name".into(), json!(function.name));
+        record.insert("tier".into(), json!(tier));
+        record.insert("types".into(), json!(types));
+        record.insert("text".into(), json!(text));
+        record.insert("func_index".into(), json!(function.func_index));
+        Value::Object(record)
+    }
+
+    /// The JavaScript records of the realm, or None if the engine could not list them.
+    fn list(cx: &mut CurrentRealm) -> Option<Vec<Value>> {
         let mut functions: Vec<Function> = Vec::new();
         // SAFETY: `cx` is the current context on this thread, in the document's realm;
         // `collect` matches the callback type and `functions` outlives the call.
@@ -195,7 +379,7 @@ mod imp {
                 records.push(record(engine, function, "ion", types, ion_text));
             }
         }
-        serde_json::to_string(&Value::Array(records)).ok()
+        Some(records)
     }
 
     fn record(
@@ -271,12 +455,17 @@ mod imp {
         /// the function starting at `script`:`line`. The log names functions by script
         /// and line only, so two functions starting on the same line share an entry.
         fn function(&self, script: &str, line: u32) -> Option<(Vec<String>, String)> {
-            let name = format!("{script}:{line}");
+            self.named(&format!("{script}:{line}"))
+        }
+
+        /// The canonical MIR text and specialised types of the last compilation named
+        /// `name` in the log.
+        fn named(&self, name: &str) -> Option<(Vec<String>, String)> {
             let entry = self
                 .functions
                 .iter()
                 .rev()
-                .find(|function| function.get("name").and_then(Value::as_str) == Some(&name))?;
+                .find(|function| function.get("name").and_then(Value::as_str) == Some(name))?;
             let pass = entry
                 .get("passes")?
                 .as_array()?

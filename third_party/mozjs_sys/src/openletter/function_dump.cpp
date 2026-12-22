@@ -21,6 +21,13 @@
 #include <vector>
 
 #include "jsapi.h"
+#include "jit/Disassemble.h"
+#include "js/Prefs.h"
+#include "js/Wrapper.h"
+#include "wasm/WasmCode.h"
+#include "wasm/WasmInstance.h"
+#include "wasm/WasmJS.h"
+#include "wasm/WasmMetadata.h"
 #include "gc/GC.h"
 #include "jit/JitSpewer.h"
 #include "js/GCVector.h"
@@ -152,10 +159,13 @@ extern "C" bool open_letter_dump_functions(JSContext* cx,
 // The Ion log, kept in memory. SpiderMonkey's JitSpewer.cpp calls
 // `open_letter_ion_spew_hook`, when set, with each finished Ion compilation's log (one
 // JSON object, `{"name":"<script>:<line>","passes":[...]}`), on whichever thread
-// compiled it, instead of writing the log file. The buffer lives here, under the Open
-// Letter licence; nothing is written to disk.
+// compiled it, instead of writing the log file. A WebAssembly compilation comes with
+// its module's metadata and is named `wasm-func<N>`; it is kept only when
+// `open_letter_wasm_spew_configure` has turned wasm on, renamed `wasm-m<M>-func<N>`.
+// The buffer lives here, under the Open Letter licence; nothing is written to disk.
 
-extern "C" void (*open_letter_ion_spew_hook)(js::LSprinter& compilation);
+extern "C" void (*open_letter_ion_spew_hook)(js::LSprinter& compilation,
+                                             const js::wasm::CodeMetadata* wasmCodeMeta);
 
 namespace {
 
@@ -163,7 +173,46 @@ std::mutex gIonLogMutex;
 // The compilations so far, as JSON objects separated by commas.
 std::string gIonLog;
 
-void TakeCompilation(js::LSprinter& compilation) {
+// WebAssembly in the log, set by `open_letter_wasm_spew_configure`: off, or on with a
+// cap on the bytes of wasm compilations kept. Guarded by gIonLogMutex.
+bool gWasmSpew = false;
+size_t gWasmSpewCap = 0;
+size_t gWasmSpewBytes = 0;
+uint64_t gWasmSpewDropped = 0;
+
+// Each wasm module seen, by its metadata's address and URL, numbered from 1 in order
+// of first compilation. The address is a key only and is never printed; the URL is
+// kept with it so that a new module allocated where a freed one was gets a new number.
+struct WasmModule {
+  const void* codeMeta;
+  std::string url;
+  uint32_t number;
+};
+std::vector<WasmModule> gWasmModules;
+
+const char* WasmUrl(const js::wasm::CodeMetadata* codeMeta) {
+  const char* url = codeMeta->scriptedCaller().source.get();
+  return url ? url : "";
+}
+
+// The module's number, assigning one if `assign` and it has none; 0 if none.
+uint32_t WasmModuleNumber(const js::wasm::CodeMetadata* codeMeta, bool assign) {
+  const char* url = WasmUrl(codeMeta);
+  for (const WasmModule& module : gWasmModules) {
+    if (module.codeMeta == codeMeta && module.url == url) {
+      return module.number;
+    }
+  }
+  if (!assign) {
+    return 0;
+  }
+  uint32_t number = uint32_t(gWasmModules.size()) + 1;
+  gWasmModules.push_back(WasmModule{codeMeta, url, number});
+  return number;
+}
+
+void TakeCompilation(js::LSprinter& compilation,
+                     const js::wasm::CodeMetadata* wasmCodeMeta) {
   if (compilation.hadOutOfMemory()) {
     return;
   }
@@ -176,18 +225,28 @@ void TakeCompilation(js::LSprinter& compilation) {
   if (!chars) {
     return;
   }
-  // WebAssembly compilations ("wasm-func<N>") are not functions of the page's
-  // scripts, and a large module would fill memory; keep JavaScript only.
-  // The name is the object's first property, so look only at the start.
-  std::string head(chars.get(), std::min<size_t>(std::strlen(chars.get()), 64));
-  if (false && head.find("\"wasm-func") != std::string::npos) {
-    return;
-  }
+  std::string entry = chars.get();
   std::lock_guard<std::mutex> guard(gIonLogMutex);
+  if (wasmCodeMeta) {
+    // WebAssembly is kept only when asked for, up to the cap: a large module would
+    // otherwise fill memory. Its name, "wasm-func<N>", becomes "wasm-m<M>-func<N>" with
+    // the module's number, so two modules' functions are told apart.
+    if (!gWasmSpew || gWasmSpewBytes + entry.size() > gWasmSpewCap) {
+      gWasmSpewDropped++;
+      return;
+    }
+    size_t at = entry.find("\"wasm-func");
+    if (at == std::string::npos || at > 64) {
+      return;
+    }
+    uint32_t number = WasmModuleNumber(wasmCodeMeta, /* assign = */ true);
+    entry.replace(at, 10, "\"wasm-m" + std::to_string(number) + "-func");
+    gWasmSpewBytes += entry.size();
+  }
   if (!gIonLog.empty()) {
     gIonLog += ",";
   }
-  gIonLog += chars.get();
+  gIonLog += entry;
 }
 
 }  // namespace
@@ -222,4 +281,142 @@ extern "C" void open_letter_ion_log(void (*callback)(void* user_data, const char
     copy += "]";
   }
   callback(user_data, copy.data(), copy.size());
+}
+
+// Turns WebAssembly compilations in the in-memory Ion log on or off for this process,
+// keeping at most `cap_bytes` of them; later ones are dropped and counted. Called as
+// each script runtime starts, from the preferences; the first call's values hold, and
+// a later call with other values changes nothing and returns false.
+extern "C" bool open_letter_wasm_spew_configure(bool enabled, uint64_t cap_bytes) {
+  static bool configured = false;
+  std::lock_guard<std::mutex> guard(gIonLogMutex);
+  size_t cap = enabled ? size_t(cap_bytes) : 0;
+  if (configured) {
+    return gWasmSpew == enabled && gWasmSpewCap == cap;
+  }
+  configured = true;
+  gWasmSpew = enabled;
+  gWasmSpewCap = cap;
+  return true;
+}
+
+// How many wasm compilations the cap has dropped so far.
+extern "C" uint64_t open_letter_wasm_spew_dropped() {
+  std::lock_guard<std::mutex> guard(gIonLogMutex);
+  return gWasmSpewDropped;
+}
+
+// Makes WebAssembly tier-up compile on the thread that asks for it, instead of in the
+// background (SpiderMonkey's `wasm_lazy_tiering_synchronous`), for this process.
+extern "C" void open_letter_wasm_tier_up_synchronous(bool enabled) {
+  JS::Prefs::set_wasm_lazy_tiering_synchronous(enabled);
+}
+
+namespace {
+
+// Bits of `tiers` in the wasm callback.
+constexpr uint32_t kWasmTierBaseline = 1u << 0;
+constexpr uint32_t kWasmTierIon = 1u << 1;
+
+// jit::Disassemble's callback takes no user data; the text of the function being
+// disassembled collects here, on the calling thread.
+thread_local std::string* tDisassembly = nullptr;
+
+void CaptureInstruction(const char* text) {
+  if (tDisassembly) {
+    *tDisassembly += text;
+    if (tDisassembly->empty() || tDisassembly->back() != '\n') {
+      *tDisassembly += '\n';
+    }
+  }
+}
+
+std::string DisassembleRange(const js::wasm::CodeBlock& block, uint32_t funcIndex) {
+  std::string text;
+  const js::wasm::CodeRange& range = block.codeRange(funcIndex);
+  tDisassembly = &text;
+  js::jit::Disassemble(block.base() + range.begin(), range.end() - range.begin(),
+                       CaptureInstruction);
+  tDisassembly = nullptr;
+  return text;
+}
+
+}  // namespace
+
+// One wasm function of an instance: the module's number in the Ion log (0 if none of
+// its functions has been Ion-compiled with wasm spew on), the module's URL, the
+// function's index, its name from the module's name section (empty if none), the tiers
+// it has as `kWasmTier*` bits, and, when asked for, the disassembly of its baseline
+// code, addresses not yet masked (empty otherwise). Every pointer is valid for the
+// call only.
+using OpenLetterWasmFunctionCallback = void (*)(
+    void* user_data, uint32_t module_number, const char* url, size_t url_len,
+    uint32_t func_index, const char* name, size_t name_len, uint32_t tiers,
+    const char* baseline, size_t baseline_len);
+
+// Lists the functions defined by the WebAssembly instance `instance_obj` (a
+// `WebAssembly.Instance`, possibly behind a wrapper), in function index order, calling
+// `callback` once per function. `baseline_text` asks for each function's baseline
+// machine code, disassembled. Returns false, having called nothing, if the object is
+// not a WebAssembly instance or memory runs out.
+extern "C" bool open_letter_dump_wasm(JSContext* cx, JSObject* instance_obj,
+                                      bool baseline_text,
+                                      OpenLetterWasmFunctionCallback callback,
+                                      void* user_data) {
+  if (!cx || !instance_obj || !callback) {
+    return false;
+  }
+  JSObject* unwrapped = js::CheckedUnwrapStatic(instance_obj);
+  if (!unwrapped || !unwrapped->is<js::WasmInstanceObject>()) {
+    return false;
+  }
+  const js::wasm::Instance& instance =
+      unwrapped->as<js::WasmInstanceObject>().instance();
+  const js::wasm::Code& code = instance.code();
+  const js::wasm::CodeMetadata& codeMeta = code.codeMeta();
+  const char* url = WasmUrl(&codeMeta);
+  uint32_t number;
+  {
+    std::lock_guard<std::mutex> guard(gIonLogMutex);
+    number = WasmModuleNumber(&codeMeta, /* assign = */ false);
+  }
+  bool canDisassemble = baseline_text && js::jit::HasDisassembler();
+
+  for (uint32_t funcIndex = codeMeta.numFuncImports; funcIndex < codeMeta.numFuncs();
+       funcIndex++) {
+    js::wasm::UTF8Bytes nameBytes;
+    std::string name;
+    if (codeMeta.getFuncNameForWasm(js::wasm::NameContext::Standalone, funcIndex,
+                                    code.codeTailMeta().nameSectionPayload.get(),
+                                    &nameBytes)) {
+      name.assign(nameBytes.begin(), nameBytes.length());
+      // Without a name section SpiderMonkey makes up "wasm-function[N]"; the index is
+      // given on its own, so leave the name empty.
+      if (name.rfind("wasm-function[", 0) == 0) {
+        name.clear();
+      }
+    }
+    uint32_t tiers = 0;
+    js::wasm::Tier best = code.funcTier(funcIndex);
+    if (best == js::wasm::Tier::Optimized) {
+      tiers |= kWasmTierIon;
+      // In a tiering mode the module started at baseline, whose code is kept.
+      if (code.mode() != js::wasm::CompileMode::Once) {
+        tiers |= kWasmTierBaseline;
+      }
+    } else {
+      tiers |= kWasmTierBaseline;
+    }
+    std::string baseline;
+    if (canDisassemble && (tiers & kWasmTierBaseline)) {
+      const js::wasm::CodeBlock& block =
+          best == js::wasm::Tier::Optimized
+              ? code.completeTierCodeBlock(js::wasm::Tier::Baseline)
+              : code.funcCodeBlock(funcIndex);
+      baseline = DisassembleRange(block, funcIndex);
+    }
+    callback(user_data, number, url, strlen(url), funcIndex, name.data(), name.size(),
+             tiers, baseline.data(), baseline.size());
+  }
+  return true;
 }
