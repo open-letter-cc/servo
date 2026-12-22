@@ -211,6 +211,185 @@ uint32_t WasmModuleNumber(const js::wasm::CodeMetadata* codeMeta, bool assign) {
   return number;
 }
 
+// A small reader for the compact JSON GraphSpewer writes, enough to cut a compilation
+// down to its final MIR. Each returns std::string::npos on text it does not expect.
+constexpr size_t kNone = std::string::npos;
+
+size_t SkipSpace(const std::string& s, size_t i) {
+  while (i < s.size() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t')) {
+    i++;
+  }
+  return i;
+}
+
+// The index just past the JSON value starting at `i`.
+size_t SkipValue(const std::string& s, size_t i) {
+  if (i >= s.size()) {
+    return kNone;
+  }
+  if (s[i] == '"') {
+    for (i++; i < s.size(); i++) {
+      if (s[i] == '\\') {
+        i++;
+      } else if (s[i] == '"') {
+        return i + 1;
+      }
+    }
+    return kNone;
+  }
+  if (s[i] == '{' || s[i] == '[') {
+    size_t depth = 0;
+    while (i < s.size()) {
+      char c = s[i];
+      if (c == '"') {
+        i = SkipValue(s, i);
+        if (i == kNone) {
+          return kNone;
+        }
+        continue;
+      }
+      if (c == '{' || c == '[') {
+        depth++;
+      } else if (c == '}' || c == ']') {
+        if (--depth == 0) {
+          return i + 1;
+        }
+      }
+      i++;
+    }
+    return kNone;
+  }
+  while (i < s.size() && s[i] != ',' && s[i] != '}' && s[i] != ']') {
+    i++;
+  }
+  return i;
+}
+
+struct Span {
+  size_t begin = kNone;
+  size_t end = kNone;
+  bool found() const { return begin != kNone; }
+};
+
+// Calls `member(key, value)` for each member of the object starting at `i`, the key
+// without its quotes; false if the text is not such an object.
+template <typename F>
+bool ForEachMember(const std::string& s, size_t i, F member) {
+  i = SkipSpace(s, i);
+  if (i >= s.size() || s[i] != '{') {
+    return false;
+  }
+  i = SkipSpace(s, i + 1);
+  if (i < s.size() && s[i] == '}') {
+    return true;
+  }
+  while (i < s.size()) {
+    size_t keyEnd = SkipValue(s, i);
+    if (s[i] != '"' || keyEnd == kNone) {
+      return false;
+    }
+    std::string key = s.substr(i + 1, keyEnd - i - 2);
+    i = SkipSpace(s, keyEnd);
+    if (i >= s.size() || s[i] != ':') {
+      return false;
+    }
+    size_t valueBegin = SkipSpace(s, i + 1);
+    size_t valueEnd = SkipValue(s, valueBegin);
+    if (valueEnd == kNone) {
+      return false;
+    }
+    member(key, Span{valueBegin, valueEnd});
+    i = SkipSpace(s, valueEnd);
+    if (i < s.size() && s[i] == ',') {
+      i = SkipSpace(s, i + 1);
+      continue;
+    }
+    return i < s.size() && s[i] == '}';
+  }
+  return false;
+}
+
+// Calls `element(value)` for each element of the list at `list`.
+template <typename F>
+bool ForEachElement(const std::string& s, Span list, F element) {
+  size_t i = SkipSpace(s, list.begin);
+  if (i >= s.size() || s[i] != '[') {
+    return false;
+  }
+  i = SkipSpace(s, i + 1);
+  while (i < list.end && s[i] != ']') {
+    size_t end = SkipValue(s, i);
+    if (end == kNone) {
+      return false;
+    }
+    element(Span{i, end});
+    i = SkipSpace(s, end);
+    if (i < list.end && s[i] == ',') {
+      i = SkipSpace(s, i + 1);
+    }
+  }
+  return true;
+}
+
+std::string Text(const std::string& s, Span span) {
+  return s.substr(span.begin, span.end - span.begin);
+}
+
+// The compilation cut down to its final MIR: its name and one pass, the last whose MIR
+// has blocks, with only that pass's name and MIR (no earlier passes, no LIR, no
+// register ranges). The function dump reads nothing else, and a large module's full
+// log would otherwise need gigabytes. With no such pass the list of passes is empty.
+// The text is returned unchanged if it is not as GraphSpewer writes it.
+std::string FinalMirOnly(const std::string& entry) {
+  Span name, passes;
+  if (!ForEachMember(entry, 0, [&](const std::string& key, Span value) {
+        if (key == "name") {
+          name = value;
+        } else if (key == "passes") {
+          passes = value;
+        }
+      }) ||
+      !name.found() || !passes.found()) {
+    return entry;
+  }
+  Span lastName, lastMir;
+  bool wellFormed = ForEachElement(entry, passes, [&](Span pass) {
+    Span passName, mir;
+    ForEachMember(entry, pass.begin, [&](const std::string& key, Span value) {
+      if (key == "name") {
+        passName = value;
+      } else if (key == "mir") {
+        mir = value;
+      }
+    });
+    if (!passName.found() || !mir.found()) {
+      return;
+    }
+    bool hasBlocks = false;
+    ForEachMember(entry, mir.begin, [&](const std::string& key, Span value) {
+      if (key == "blocks") {
+        size_t i = SkipSpace(entry, value.begin);
+        hasBlocks = i < value.end && entry[i] == '[' &&
+                    SkipSpace(entry, i + 1) < value.end &&
+                    entry[SkipSpace(entry, i + 1)] != ']';
+      }
+    });
+    if (hasBlocks) {
+      lastName = passName;
+      lastMir = mir;
+    }
+  });
+  if (!wellFormed) {
+    return entry;
+  }
+  std::string out = "{\"name\":" + Text(entry, name) + ",\"passes\":[";
+  if (lastMir.found()) {
+    out += "{\"name\":" + Text(entry, lastName) + ",\"mir\":" + Text(entry, lastMir) + "}";
+  }
+  out += "]}";
+  return out;
+}
+
 void TakeCompilation(js::LSprinter& compilation,
                      const js::wasm::CodeMetadata* wasmCodeMeta) {
   if (compilation.hadOutOfMemory()) {
@@ -226,10 +405,21 @@ void TakeCompilation(js::LSprinter& compilation,
     return;
   }
   std::string entry = chars.get();
+  if (wasmCodeMeta) {
+    {
+      std::lock_guard<std::mutex> guard(gIonLogMutex);
+      if (!gWasmSpew) {
+        gWasmSpewDropped++;
+        return;
+      }
+    }
+    // Cut down outside the lock: compilations finish on several threads.
+    entry = FinalMirOnly(entry);
+  }
   std::lock_guard<std::mutex> guard(gIonLogMutex);
   if (wasmCodeMeta) {
-    // WebAssembly is kept only when asked for, up to the cap: a large module would
-    // otherwise fill memory. Its name, "wasm-func<N>", becomes "wasm-m<M>-func<N>" with
+    // WebAssembly is kept only when asked for, up to the cap, each compilation cut down
+    // to its final MIR. Its name, "wasm-func<N>", becomes "wasm-m<M>-func<N>" with
     // the module's number, so two modules' functions are told apart.
     if (!gWasmSpew || gWasmSpewBytes + entry.size() > gWasmSpewCap) {
       gWasmSpewDropped++;
