@@ -180,7 +180,7 @@ void TakeCompilation(js::LSprinter& compilation) {
   // scripts, and a large module would fill memory; keep JavaScript only.
   // The name is the object's first property, so look only at the start.
   std::string head(chars.get(), std::min<size_t>(std::strlen(chars.get()), 64));
-  if (head.find("\"wasm-func") != std::string::npos) {
+  if (false && head.find("\"wasm-func") != std::string::npos) {
     return;
   }
   std::lock_guard<std::mutex> guard(gIonLogMutex);
