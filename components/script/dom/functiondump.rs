@@ -276,10 +276,14 @@ mod imp {
         cx: &mut CurrentRealm,
         instance: Option<*mut JSObject>,
     ) -> Fallible<DOMString> {
+        // Rooted before the JavaScript listing: walking the scripts empties the nursery,
+        // which moves a young argument, and only a rooted pointer follows it.
+        rooted!(&in(cx) let instance = instance.unwrap_or(std::ptr::null_mut()));
         let mut records = list(cx).ok_or(Error::Operation(Some(String::from(
             "the engine could not list this document's functions",
         ))))?;
-        if let Some(instance) = instance {
+        let instance = instance.get();
+        if !instance.is_null() {
             let mut functions: Vec<WasmFunction> = Vec::new();
             let baseline_text = servo_config::pref!(js_wasm_baseline_dump_enabled);
             // SAFETY: `cx` is the current context on this thread; `instance` is a live
