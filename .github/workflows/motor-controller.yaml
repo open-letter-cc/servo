@@ -168,7 +168,23 @@ jobs:
 
       # Workaround for https://github.com/actions/runner-images/issues/10001
       - name: Upgrade llvm
+        if: ${{ matrix.leg != 'arm64' }}
         run: choco upgrade llvm
+      # The image's LLVM is x64, and bindgen in an ARM64 build cannot load an x64
+      # libclang.dll, so the ARM64 leg installs LLVM's own ARM64 build.
+      - name: Install LLVM (ARM64 leg)
+        if: ${{ matrix.leg == 'arm64' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "23.1.8"
+          $dir = "C:\llvm-arm64"
+          gh release download "llvmorg-$v" -R llvm/llvm-project -p "LLVM-$v-woa64.msi" -D $env:RUNNER_TEMP
+          $p = Start-Process msiexec -Wait -PassThru -ArgumentList "/i `"$env:RUNNER_TEMP\LLVM-$v-woa64.msi`" /qn INSTALLDIR=`"$dir`""
+          if ($p.ExitCode -ne 0) { throw "LLVM install failed: $($p.ExitCode)" }
+          if (-not (Test-Path "$dir\bin\libclang.dll")) { throw "libclang.dll missing under $dir\bin" }
+          "LIBCLANG_PATH=$dir\bin" >> $env:GITHUB_ENV
+          "$dir\bin" >> $env:GITHUB_PATH
 
       # Only with `jitspew`: that feature builds SpiderMonkey from source, and
       # mozjs_sys's build script needs MozillaBuild (its msys and mozmake) on
