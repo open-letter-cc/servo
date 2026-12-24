@@ -100,7 +100,7 @@ on:
         options: [linux, macos-arm64, macos-intel, freebsd, android]
         default: linux
 concurrency:
-  group: motor-controller-${{ github.ref }}-${{ inputs.singleprocess && 'singleprocess' || 'multiprocess' }}${{ (inputs.windows-leg && inputs.windows-leg != 'all') && format('-{0}', inputs.windows-leg) || '' }}
+  group: motor-controller-${{ github.ref }}-${{ inputs.singleprocess && 'singleprocess' || 'multiprocess' }}${{ (inputs['windows-leg'] && inputs['windows-leg'] != 'all') && format('-{0}', inputs['windows-leg']) || '' }}
   cancel-in-progress: true
 
 env:
@@ -122,7 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON((inputs.windows-leg && inputs.windows-leg != 'all') && format('["{0}"]', inputs.windows-leg) || '["analysis","x64","arm64"]') }}
+        leg: ${{ fromJSON((inputs['windows-leg'] && inputs['windows-leg'] != 'all') && format('["{0}"]', inputs['windows-leg']) || '["analysis","x64","arm64"]') }}
         include:
           - leg: analysis
             runner: windows-latest
