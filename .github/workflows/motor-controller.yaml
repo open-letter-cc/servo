@@ -64,6 +64,14 @@ on:
           a dispatch that only wants the Windows job.
         type: boolean
         default: true
+      windows-leg:
+        description: >-
+          Which Windows payload to build: all three (default) or one alone. A
+          single leg runs in its own concurrency group, so it does not cancel a
+          full run in progress.
+        type: choice
+        options: [all, analysis, x64, arm64]
+        default: all
       release-tag:
         description: >-
           With `release` on, publish the Windows payload from this run as a
@@ -92,7 +100,7 @@ on:
         options: [linux, macos-arm64, macos-intel, freebsd, android]
         default: linux
 concurrency:
-  group: motor-controller-${{ github.ref }}-${{ inputs.singleprocess && 'singleprocess' || 'multiprocess' }}
+  group: motor-controller-${{ github.ref }}-${{ inputs.singleprocess && 'singleprocess' || 'multiprocess' }}${{ (inputs.windows-leg && inputs.windows-leg != 'all') && format('-{0}', inputs.windows-leg) || '' }}
   cancel-in-progress: true
 
 env:
@@ -114,6 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        leg: ${{ fromJSON((inputs.windows-leg && inputs.windows-leg != 'all') && format('["{0}"]', inputs.windows-leg) || '["analysis","x64","arm64"]') }}
         include:
           - leg: analysis
             runner: windows-latest
