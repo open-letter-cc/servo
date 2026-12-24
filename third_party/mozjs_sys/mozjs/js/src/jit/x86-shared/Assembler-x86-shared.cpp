@@ -25,6 +25,13 @@
 using namespace js;
 using namespace js::jit;
 
+// Open Letter hook: when set, called once the CPU's features are detected, and may
+// turn some of them off. Set by third_party/mozjs_sys/src/openletter (Open Letter
+// licence).
+extern "C" void (*open_letter_cpu_features_hook)(bool* avx, bool* avx2, bool* fma,
+                                                 bool* f16c, bool* bmi1, bool* bmi2,
+                                                 bool* lzcnt) = nullptr;
+
 void AssemblerX86Shared::copyJumpRelocationTable(uint8_t* dest) {
   if (jumpRelocations_.length()) {
     memcpy(dest, jumpRelocations_.buffer(), jumpRelocations_.length());
@@ -378,6 +385,12 @@ void CPUInfo::ComputeFlags() {
   bmi1Present = avxSupported && (flagsEbx & BMI1Bit);
   bmi2Present = bmi1Present && (flagsEbx & BMI2Bit);
   avx2Present = avxPresent && (flagsEbx & AVX2Bit);
+
+  if (open_letter_cpu_features_hook) {  // Open Letter: may turn features off.
+    open_letter_cpu_features_hook(&avxPresent, &avx2Present, &fmaPresent,
+                                  &f16cPresent, &bmi1Present, &bmi2Present,
+                                  &lzcntPresent);
+  }
 
   MOZ_ASSERT(FlagsHaveBeenComputed());
 }

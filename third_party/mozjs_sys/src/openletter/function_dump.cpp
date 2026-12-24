@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <mutex>
 #include <string>
 #include <tuple>
@@ -445,6 +446,37 @@ void TakeCompilation(js::LSprinter& compilation,
 // SpiderMonkey to its buffered (asynchronous) graph logging, in which each compilation
 // is handed over whole when it finishes, so compilations on helper threads never
 // interleave. Call before scripts run; calling it again does nothing.
+// The analysis engine's fixed x64 feature level. Ion chooses some of its output by
+// the features of the CPU it runs on, so the same input gave different machine code,
+// and in places different MIR, on different machines. This build (the JIT spew build,
+// which is the analysis engine) runs at one level on every x64 CPU: SSE4.2 and POPCNT,
+// with AVX, AVX2, FMA, F16C, BMI1, BMI2 and LZCNT off. SSE4.1 is kept on purpose:
+// without it wasm rounding and SIMD differ from ARM64's. Turning a feature off is
+// always safe; SpiderMonkey has a path without each of them. SpiderMonkey calls the
+// hook from its CPU detection (jit/x86-shared/Assembler-x86-shared.cpp), which runs
+// when the engine starts; the hook is set when this library loads, before that.
+#if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+extern "C" void (*open_letter_cpu_features_hook)(bool* avx, bool* avx2, bool* fma,
+                                                 bool* f16c, bool* bmi1, bool* bmi2,
+                                                 bool* lzcnt);
+
+namespace {
+
+void PinCpuFeatures(bool* avx, bool* avx2, bool* fma, bool* f16c, bool* bmi1,
+                    bool* bmi2, bool* lzcnt) {
+  for (bool* feature : {avx, avx2, fma, f16c, bmi1, bmi2, lzcnt}) {
+    *feature = false;
+  }
+}
+
+struct InstallCpuPin {
+  InstallCpuPin() { open_letter_cpu_features_hook = PinCpuFeatures; }
+};
+InstallCpuPin gInstallCpuPin;
+
+}  // namespace
+#endif
+
 extern "C" void open_letter_ion_spew_enable() {
   if (open_letter_ion_spew_hook) {
     return;

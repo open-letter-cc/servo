@@ -21,9 +21,14 @@
 //!   pass and `types` the MIR types it specialised on, from the in-memory Ion log
 //!   that the `js_ion_spew_enabled` preference turns on. Without it `text` is empty.
 //!
-//! `text` is canonical: no addresses (long hexadecimal values are replaced), and Ion's
-//! blocks and values are renumbered in order of first appearance, so the same script,
-//! settings and engine give the same bytes.
+//! `text` is canonical: no addresses (long hexadecimal values are replaced, with or
+//! without `0x`, including the object, string and function addresses Ion prints in
+//! constants), and Ion's blocks and values are renumbered in order of first appearance,
+//! so the same script, settings and engine give the same bytes. Ion's own operand list
+//! after an opcode (`<- WasmLoad#2`) is left out, since the operands follow in canonical
+//! form, and a SIMD constant that x64 folds into its operation
+//! (`WasmBinarySimd128WithConstant`) is printed unfolded, as ARM64 has it, so that the
+//! two give the same MIR text.
 //!
 //! `dump(instance)`, given a `WebAssembly.Instance`, also lists that instance's
 //! functions after the JavaScript ones, in function index order, one record per tier:
@@ -406,6 +411,83 @@ mod imp {
         Value::Object(record)
     }
 
+    /// Marks the value number of an unfolded SIMD constant (see `canonical_mir`): no
+    /// MIR id reaches this bit.
+    const FOLDED_CONSTANT_KEY: i64 = 1 << 48;
+
+    /// An Ion log opcode made canonical: without the operand list Ion appends to it
+    /// (" <- WasmLoad#2, Constant#5"), whose ids are Ion's own and shift when another
+    /// processor adds or removes a node (the operands are printed canonically after
+    /// it), and without the addresses Ion prints bare in constants ("Constant object
+    /// 30ab1a07040 (Array)", "string 17b6be40fcc0", "function f (a.js:3) at
+    /// 22c9bc630628"), as well as the `0x` ones.
+    pub(super) fn mir_opcode(opcode: &str) -> String {
+        let opcode = match opcode.find(" <- ") {
+            Some(at) => {
+                let operands_end = operand_list_end(&opcode[at + 4..]);
+                format!("{}{}", &opcode[..at], &opcode[at + 4 + operands_end..])
+            },
+            None => opcode.to_owned(),
+        };
+        let scrubbed = scrub_addresses(&opcode);
+        let mut out = String::with_capacity(scrubbed.len());
+        let mut rest = scrubbed.as_str();
+        while let Some((at, marker)) = ["object ", "string ", " at "]
+            .iter()
+            .filter_map(|marker| rest.find(marker).map(|at| (at, *marker)))
+            .min_by_key(|(at, _)| *at)
+        {
+            let after = at + marker.len();
+            out.push_str(&rest[..after]);
+            let digits = rest[after..]
+                .bytes()
+                .take_while(|b| b.is_ascii_hexdigit())
+                .count();
+            let ends_word = rest[after + digits..]
+                .bytes()
+                .next()
+                .is_none_or(|b| !b.is_ascii_alphanumeric());
+            if digits >= 6 && ends_word {
+                out.push('?');
+                rest = &rest[after + digits..];
+            } else {
+                rest = &rest[after..];
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// The length of a leading "Name#12, Other#3" list.
+    fn operand_list_end(text: &str) -> usize {
+        let bytes = text.as_bytes();
+        let mut end = 0;
+        let mut i = 0;
+        loop {
+            let name = bytes[i..]
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+                .count();
+            if name == 0 || bytes.get(i + name) != Some(&b'#') {
+                return end;
+            }
+            let digits = bytes[i + name + 1..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if digits == 0 {
+                return end;
+            }
+            i += name + 1 + digits;
+            end = i;
+            if bytes[i..].starts_with(b", ") {
+                i += 2;
+            } else {
+                return end;
+            }
+        }
+    }
+
     /// Replaces each run of eight or more hexadecimal digits after `0x` with `0x?`, so
     /// that no pointer value reaches a record.
     pub(super) fn scrub_addresses(input: &str) -> String {
@@ -543,21 +625,36 @@ mod imp {
                 .unwrap_or(&empty)
             {
                 let id = instruction.get("id").and_then(Value::as_i64).unwrap_or(-1);
+                let mut opcode = mir_opcode(
+                    instruction
+                        .get("opcode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("?"),
+                );
+                // x64 folds a single-use SIMD constant operand into its operation
+                // (MWasmBinarySimd128::specializeForConstantRhs); other processors keep
+                // the constant as its own node. Print the unfolded form, as the others
+                // have it, so that x64 and ARM64 give the same text.
+                let folded_constant = opcode == "WasmBinarySimd128WithConstant" ||
+                    opcode.starts_with("WasmBinarySimd128WithConstant ");
+                if folded_constant {
+                    let c = number(&mut value_numbers, id | FOLDED_CONSTANT_KEY);
+                    text.push_str(&format!("  v{c} = WasmFloatConstant() : Simd128\n"));
+                    opcode = opcode.replacen("WasmBinarySimd128WithConstant", "WasmBinarySimd128", 1);
+                }
                 let v = number(&mut value_numbers, id);
-                let opcode = instruction
-                    .get("opcode")
-                    .and_then(Value::as_str)
-                    .unwrap_or("?");
-                let inputs: Vec<String> = ids(instruction.get("inputs"))
+                let mut inputs: Vec<String> = ids(instruction.get("inputs"))
                     .into_iter()
                     .map(|id| format!("v{}", number(&mut value_numbers, id)))
                     .collect();
+                if folded_constant {
+                    inputs.push(format!(
+                        "v{}",
+                        number(&mut value_numbers, id | FOLDED_CONSTANT_KEY)
+                    ));
+                }
                 let ty = instruction.get("type").and_then(Value::as_str).unwrap_or("");
-                text.push_str(&format!(
-                    "  v{v} = {}({}) : {ty}\n",
-                    scrub_addresses(opcode),
-                    inputs.join(", "),
-                ));
+                text.push_str(&format!("  v{v} = {opcode}({}) : {ty}\n", inputs.join(", ")));
 
                 // The type proper follows any range ("[0, 1]: Int32"), less a
                 // truncation mark (" (t)").
