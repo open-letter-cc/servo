@@ -185,7 +185,29 @@ jobs:
           "MOZILLABUILD=C:\mozilla-build" >> $env:GITHUB_ENV
 
       - name: Setup Python
+        if: ${{ matrix.leg != 'arm64' }}
         uses: ./.github/actions/setup-python
+
+      # aioquic (a mach dependency) has no Windows ARM64 wheel and its source
+      # build needs OpenSSL, so the ARM64 leg runs mach on x64 Python under
+      # emulation. mach only fetches crates here; cargo builds natively.
+      - name: Setup Python (x64, ARM64 leg)
+        id: python-x64
+        if: ${{ matrix.leg == 'arm64' }}
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+          architecture: x64
+      - name: Install uv (ARM64 leg)
+        if: ${{ matrix.leg == 'arm64' }}
+        uses: astral-sh/setup-uv@v8.1.0
+        with:
+          version: "0.11.16"
+      - name: Point uv at the x64 Python (ARM64 leg)
+        if: ${{ matrix.leg == 'arm64' }}
+        run: |
+          "UV_PYTHON=${{ steps.python-x64.outputs.python-path }}" >> $env:GITHUB_ENV
+          "UV_PYTHON_PREFERENCE=only-system" >> $env:GITHUB_ENV
 
       # GStreamer is x64 here and the payload does not link it (servoshell is
       # pinned to `default_base`), so the ARM64 leg leaves it out.
