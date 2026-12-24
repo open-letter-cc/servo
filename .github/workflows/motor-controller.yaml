@@ -38,9 +38,10 @@ on:
         description: >-
           Build SpiderMonkey from source with its JIT spew compiled in (the
           `jitspew` feature), for the function dump (servo_webview_dump_functions)
-          and the Ion log. Off by default: release payloads keep the prebuilt
-          SpiderMonkey. Applies to every platform job; slower, and on Windows it
-          installs MozillaBuild first.
+          and the Ion log, on the ladder's rungs. Off by default: release
+          payloads keep the prebuilt SpiderMonkey. Windows is not affected: it
+          always builds its x64 analysis payload with the JIT spew and its x64
+          and ARM64 run payloads without.
         type: boolean
         default: false
       android:
@@ -98,9 +99,34 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  # Three Windows payloads from one commit, built side by side:
+  #   analysis - x64 with SpiderMonkey built from source with its JIT spew (the
+  #              `jitspew` feature): the function dump, the Ion log and the pinned
+  #              x64 CPU level. Keeps the name libservo-windows-dll-*, which the
+  #              analysis tooling already downloads.
+  #   x64      - x64 run engine: the whole fork, SpiderMonkey prebuilt.
+  #   arm64    - ARM64 run engine, built natively on a Windows ARM runner.
+  # The `jitspew` input does not change these: each leg states its own. It still
+  # sets the ladder's rungs below.
   build:
-    name: Windows libservo DLL
-    runs-on: windows-latest
+    name: Windows libservo DLL (${{ matrix.leg }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: analysis
+            runner: windows-latest
+            jitspew: true
+            artifact: libservo-windows-dll
+          - leg: x64
+            runner: windows-latest
+            jitspew: false
+            artifact: libservo-windows-x64-dll
+          - leg: arm64
+            runner: windows-11-arm
+            jitspew: false
+            artifact: libservo-windows-arm64-dll
     # Every push; a dispatch can leave it out (see the `windows` input).
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows }}
     env:
@@ -138,8 +164,19 @@ jobs:
       # Only with `jitspew`: that feature builds SpiderMonkey from source, and
       # mozjs_sys's build script needs MozillaBuild (its msys and mozmake) on
       # Windows. It finds it through MOZILLABUILD.
+      # The ARM runner image may come without Rust; rust-toolchain.toml then picks
+      # the toolchain on first use.
+      - name: Install Rust (ARM64, if missing)
+        if: ${{ matrix.leg == 'arm64' }}
+        run: |
+          if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe -OutFile "$env:RUNNER_TEMP\rustup-init.exe"
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --default-toolchain none --profile minimal
+            "$env:USERPROFILE\.cargo\bin" >> $env:GITHUB_PATH
+          }
+
       - name: Install MozillaBuild (jitspew only)
-        if: ${{ inputs.jitspew }}
+        if: ${{ matrix.jitspew }}
         run: |
           $setup = "$env:RUNNER_TEMP\MozillaBuildSetup.exe"
           Invoke-WebRequest https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-Latest.exe -OutFile $setup
@@ -150,12 +187,15 @@ jobs:
       - name: Setup Python
         uses: ./.github/actions/setup-python
 
+      # GStreamer is x64 here and the payload does not link it (servoshell is
+      # pinned to `default_base`), so the ARM64 leg leaves it out.
       - name: Bootstrap
         run: |
           .\mach fetch
-          .\mach bootstrap-gstreamer
+          if ("${{ matrix.leg }}" -ne "arm64") { .\mach bootstrap-gstreamer }
 
       - name: Put GStreamer on PATH
+        if: ${{ matrix.leg != 'arm64' }}
         # mach installs GStreamer under $CARGO_TARGET_DIR/dependencies; raw cargo
         # finds its pkg-config only if that bin dir is on PATH.
         run: |
@@ -215,7 +255,7 @@ jobs:
       # resolve one libservo, that feature would reach the payload and make it
       # link GStreamer at runtime. `default_base` is the pre-change default.
       - name: Build libservo C ABI DLL and servoshell (release)
-        run: cargo build -p servo-capi-full -p servoshell --release --no-default-features --features servoshell/default_base ${{ !inputs.singleprocess && '--features servo-capi-full/multiprocess' || '' }} ${{ inputs.jitspew && '--features servo-capi-full/jitspew' || '' }}
+        run: cargo build -p servo-capi-full -p servoshell --release --no-default-features --features servoshell/default_base ${{ !inputs.singleprocess && '--features servo-capi-full/multiprocess' || '' }} ${{ matrix.jitspew && '--features servo-capi-full/jitspew' || '' }}
 
       - name: Stage servo.dll
         run: |
@@ -411,7 +451,7 @@ jobs:
             [pscustomobject]@{ File = $_; 'SHA-256' = $hash }
           }
 
-          "## libservo-windows-dll-${{ inputs.singleprocess && 'singleprocess' || 'multiprocess' }}" >> $env:GITHUB_STEP_SUMMARY
+          "## ${{ matrix.artifact }}-${{ inputs.singleprocess && 'singleprocess' || 'multiprocess' }}" >> $env:GITHUB_STEP_SUMMARY
           "" >> $env:GITHUB_STEP_SUMMARY
           "Commit ``$env:GITHUB_SHA``, run ``$env:GITHUB_RUN_ID``. All three files are from this run; do not mix them with files from another." >> $env:GITHUB_STEP_SUMMARY
           "" >> $env:GITHUB_STEP_SUMMARY
@@ -430,7 +470,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: libservo-windows-dll-${{ inputs.singleprocess && 'singleprocess' || 'multiprocess' }}
+          name: ${{ matrix.artifact }}-${{ inputs.singleprocess && 'singleprocess' || 'multiprocess' }}
           # The three DLLs, all from this run, plus resources/. ANGLE's pair is not
           # optional: servo.dll needs it at runtime on Windows (see
           # ffi/capi/Cargo.toml), and surfman `LoadLibrary`s it by name when the
@@ -1000,7 +1040,7 @@ jobs:
         run: |
           set -e
           mkdir -p release
-          for dir in artifacts/libservo-windows-dll-*; do
+          for dir in artifacts/libservo-windows-*; do
             name=$(basename "$dir")
             (cd "$dir" && zip -qr "../../release/$name.zip" .)
           done
@@ -1017,11 +1057,15 @@ jobs:
           TAG: ${{ inputs.release-tag }}
         run: |
           {
-            echo "Windows payload only, built from \`${{ steps.source.outputs.sha }}\` by run $SOURCE_RUN."
-            echo "servo.dll, libEGL.dll and libGLESv2.dll are Authenticode-signed."
+            echo "Windows payloads only, built from \`${{ steps.source.outputs.sha }}\` by run $SOURCE_RUN."
+            echo "In every zip, servo.dll, libEGL.dll and libGLESv2.dll are Authenticode-signed."
             echo "Other platforms are not part of this release."
             echo
-            echo "The zip holds the three DLLs, \`resources/\`, \`NOTICE.md\` and \`LICENSES/\`."
+            echo "- \`libservo-windows-dll-*\`: x64 analysis engine (JIT spew: function dump, Ion log, pinned x64 CPU level)."
+            echo "- \`libservo-windows-x64-dll-*\`: x64 run engine."
+            echo "- \`libservo-windows-arm64-dll-*\`: ARM64 run engine (native)."
+            echo
+            echo "Each zip holds the three DLLs, \`resources/\`, \`NOTICE.md\` and \`LICENSES/\`."
             echo "The library is a Larger Work: Servo under MPL-2.0 together with this"
             echo "fork's own additions under LicenseRef-OpenLetter-Tools-DAP, as NOTICE.md states."
             echo
