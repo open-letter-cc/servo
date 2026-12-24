@@ -213,8 +213,13 @@ jobs:
       # pinned to `default_base`), so the ARM64 leg leaves it out.
       - name: Bootstrap
         run: |
-          .\mach fetch
-          if ("${{ matrix.leg }}" -ne "arm64") { .\mach bootstrap-gstreamer }
+          # mach.bat forces UV_PYTHON=arm64 on ARM64, so that leg calls uv itself.
+          if ("${{ matrix.leg }}" -eq "arm64") {
+            uv run --frozen python mach fetch
+          } else {
+            .\mach fetch
+            .\mach bootstrap-gstreamer
+          }
 
       - name: Put GStreamer on PATH
         if: ${{ matrix.leg != 'arm64' }}
