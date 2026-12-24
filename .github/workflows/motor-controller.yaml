@@ -179,9 +179,11 @@ jobs:
         run: |
           $v = "23.1.8"
           $dir = "C:\llvm-arm64"
-          gh release download "llvmorg-$v" -R llvm/llvm-project -p "LLVM-$v-woa64.msi" -D $env:RUNNER_TEMP
-          $p = Start-Process msiexec -Wait -PassThru -ArgumentList "/i `"$env:RUNNER_TEMP\LLVM-$v-woa64.msi`" /qn INSTALLDIR=`"$dir`""
-          if ($p.ExitCode -ne 0) { throw "LLVM install failed: $($p.ExitCode)" }
+          $tar = "clang+llvm-$v-aarch64-pc-windows-msvc.tar.xz"
+          gh release download "llvmorg-$v" -R llvm/llvm-project -p $tar -D $env:RUNNER_TEMP
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf "$env:RUNNER_TEMP\$tar" -C $dir --strip-components=1
+          if ($LASTEXITCODE -ne 0) { throw "LLVM extract failed: $LASTEXITCODE" }
           if (-not (Test-Path "$dir\bin\libclang.dll")) { throw "libclang.dll missing under $dir\bin" }
           "LIBCLANG_PATH=$dir\bin" >> $env:GITHUB_ENV
           "$dir\bin" >> $env:GITHUB_PATH
