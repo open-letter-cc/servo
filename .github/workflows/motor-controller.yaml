@@ -1089,6 +1089,25 @@ jobs:
       # `gh attestation verify <file> --repo <owner>/<repo>` or a Sigstore
       # library before it trusts the file, on every platform alike; the native
       # signatures (Authenticode on Windows, Developer ID on macOS) sit on top.
+      # OpenPGP signature over SHA256SUMS, which names every zip's digest, so one
+      # signature covers the release: `gpg --verify SHA256SUMS.asc SHA256SUMS`
+      # then `sha256sum -c SHA256SUMS`. Skipped while the key secrets are unset.
+      - name: Sign SHA256SUMS (OpenPGP)
+        env:
+          RELEASE_GPG_KEY: ${{ secrets.RELEASE_GPG_KEY }}
+          RELEASE_GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: |
+          if [ -z "$RELEASE_GPG_KEY" ]; then
+            echo "No RELEASE_GPG_KEY secret; SHA256SUMS is not OpenPGP-signed."
+            exit 0
+          fi
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 -p "$GNUPGHOME"
+          printf '%s\n' "$RELEASE_GPG_KEY" | gpg --batch --import
+          printf '%s' "$RELEASE_GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-fd 0 --armor --detach-sign --output release/SHA256SUMS.asc release/SHA256SUMS
+          gpg --batch --armor --export > release/openletter-release-signing.pub.asc
+          gpg --batch --verify release/SHA256SUMS.asc release/SHA256SUMS
       - name: Attest the release assets
         uses: actions/attest-build-provenance@v2
         with:
@@ -1119,9 +1138,9 @@ jobs:
             echo '```'
           } > notes.md
           if [ -n "$TAG" ]; then
-            gh release create "$TAG" release/*.zip release/SHA256SUMS --title "$TAG" --notes-file notes.md --target "${{ github.sha }}"
+            gh release create "$TAG" release/*.zip release/SHA256SUMS* $(ls release/*.pub.asc 2>/dev/null) --title "$TAG" --notes-file notes.md --target "${{ github.sha }}"
           else
-            gh release create "${{ github.ref_name }}" release/*.zip release/SHA256SUMS --title "${{ github.ref_name }}" --notes-file notes.md --verify-tag
+            gh release create "${{ github.ref_name }}" release/*.zip release/SHA256SUMS* $(ls release/*.pub.asc 2>/dev/null) --title "${{ github.ref_name }}" --notes-file notes.md --verify-tag
           fi
 
   # ---------------------------------------------------------------------------
