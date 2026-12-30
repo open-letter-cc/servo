@@ -609,8 +609,10 @@ jobs:
     timeout-minutes: 350
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      # What upstream's linux.yml sets for bindgen on this runner image.
-      LIBCLANG_PATH: /usr/lib/llvm-14/lib
+      # What upstream's linux.yml sets for bindgen on this runner image. The
+      # analysis leg builds SpiderMonkey from source, and bindgen over its
+      # headers needs a newer libclang than llvm-14 (as on the Android rung).
+      LIBCLANG_PATH: ${{ matrix.jitspew && '/usr/lib/llvm-20/lib' || '/usr/lib/llvm-14/lib' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -626,6 +628,13 @@ jobs:
           sudo apt update
           ./mach bootstrap --skip-lints
           sudo apt install -y xvfb
+      - name: Install LLVM 20 (analysis leg)
+        if: ${{ matrix.jitspew }}
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 20
+          sudo apt install -y libclang-20-dev
+          ls /usr/lib/llvm-20/lib/libclang.so*
       - name: Test motor-controller (default features, no engine)
         working-directory: vendor/motor-controller
         run: cargo test
