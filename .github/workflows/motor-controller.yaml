@@ -635,6 +635,9 @@ jobs:
           sudo bash llvm.sh 20
           sudo apt install -y libclang-20-dev
           ls /usr/lib/llvm-20/lib/libclang.so*
+          # bindgen takes clang's built-in headers from the `clang` it finds; the
+          # image's default is 14, whose headers libclang 20 rejects.
+          echo "CLANG_PATH=/usr/lib/llvm-20/bin/clang" >> "$GITHUB_ENV"
       - name: Test motor-controller (default features, no engine)
         working-directory: vendor/motor-controller
         run: cargo test
