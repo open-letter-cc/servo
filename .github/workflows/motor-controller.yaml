@@ -44,6 +44,13 @@ on:
           and ARM64 run payloads without.
         type: boolean
         default: false
+      macos:
+        description: >-
+          Climb the macOS rungs. On by default; off skips both, and FreeBSD and
+          Android then follow the Linux rungs directly. A release from such a run
+          has no macOS payload.
+        type: boolean
+        default: true
       android:
         description: >-
           Also climb to the Android rung (build and export gate only, no tests)
@@ -579,8 +586,22 @@ jobs:
   # rendering context under a virtual X server, and the display check is a
   # frame read back through servo_rendering_context_read_frame.
   build-linux:
-    name: Linux x86-64 libservo shared object
+    name: Linux x86-64 libservo shared object (${{ matrix.variant }})
     runs-on: ubuntu-22.04
+    # Two legs: the run engine (the `jitspew` input decides it, off for
+    # release), and the x64 analysis engine with JIT spew and the pinned CPU
+    # level, whatever the input says. The analysis leg's artifact carries
+    # `-analysis` in its platform infix.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: run
+            platform: linux-x64
+            jitspew: false
+          - variant: analysis
+            platform: linux-x64-analysis
+            jitspew: true
     # Every push; a dispatch can leave the whole ladder out (see the `ladder`
     # input) or start it higher up (`start-at`). The rungs above this one
     # `need` it, so leaving the ladder out skips them too.
@@ -610,10 +631,10 @@ jobs:
         run: cargo test
       - uses: ./.github/actions/capi-unix-payload
         with:
-          platform: linux-x64
+          platform: ${{ matrix.platform }}
           lib-ext: so
           singleprocess: ${{ inputs.singleprocess && 'true' || 'false' }}
-          jitspew: ${{ inputs.jitspew && 'true' || 'false' }}
+          jitspew: ${{ (matrix.jitspew || inputs.jitspew) && 'true' || 'false' }}
           xvfb: "true"
 
   # Rung 2: Linux arm64. Nothing platform-new; the same job on an arm64 runner.
@@ -669,7 +690,7 @@ jobs:
       ${{ !cancelled() && (
             needs.build-linux-arm64.result == 'success'
             || (github.event_name == 'workflow_dispatch' && inputs.ladder && inputs.start-at == 'macos-arm64')
-          ) }}
+          ) && (github.event_name != 'workflow_dispatch' || inputs.macos) }}
     runs-on: macos-15
     timeout-minutes: 350
     env:
@@ -709,7 +730,7 @@ jobs:
       ${{ !cancelled() && (
             needs.build-macos-arm64.result == 'success'
             || (github.event_name == 'workflow_dispatch' && inputs.ladder && inputs.start-at == 'macos-intel')
-          ) }}
+          ) && (github.event_name != 'workflow_dispatch' || inputs.macos) }}
     runs-on: macos-15-intel
     timeout-minutes: 350
     env:
@@ -746,12 +767,25 @@ jobs:
   # mach does not bootstrap FreeBSD, so the packages are named here. The list
   # mirrors what upstream's Linux bootstrap installs.
   build-freebsd:
-    name: FreeBSD x86-64 libservo shared object (multiprocess, sandbox on)
-    needs: build-macos-intel
+    name: FreeBSD x86-64 libservo shared object (multiprocess, sandbox on, ${{ matrix.variant }})
+    # Run engine and x64 analysis engine, as on Linux x86-64.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: run
+            artifact: libservo-freebsd-x64-so-multiprocess
+            jitspew: false
+          - variant: analysis
+            artifact: libservo-freebsd-x64-analysis-so-multiprocess
+            jitspew: true
+    needs: [build-linux-arm64, build-macos-intel]
     # Direct rung only, for the reason given on the Intel job; or starts here.
+    # With the macOS rungs off (`macos`), the Linux arm64 rung is the one below.
     if: >-
       ${{ !cancelled() && (
             needs.build-macos-intel.result == 'success'
+            || (github.event_name == 'workflow_dispatch' && !inputs.macos && needs.build-linux-arm64.result == 'success')
             || (github.event_name == 'workflow_dispatch' && inputs.ladder && inputs.start-at == 'freebsd')
           ) }}
     runs-on: ubuntu-22.04
@@ -823,14 +857,14 @@ jobs:
 
             (cd vendor/motor-controller && cargo test)
 
-            cargo build -p servo-capi-full -p servoshell --release --no-default-features --features servoshell/default_base --features servo-capi-full/multiprocess ${{ inputs.jitspew && '--features servo-capi-full/jitspew' || '' }}
+            cargo build -p servo-capi-full -p servoshell --release --no-default-features --features servoshell/default_base --features servo-capi-full/multiprocess ${{ (matrix.jitspew || inputs.jitspew) && '--features servo-capi-full/jitspew' || '' }}
             rel=$CARGO_TARGET_DIR/release
             mkdir -p payload
             cp "$rel/libservo_capi_full.so" payload/libservo.so
             bash .github/capi-exports/check.sh payload/libservo.so 42
             hash=$(sha256 -q payload/libservo.so)
             echo "$hash  libservo.so"
-            printf '## libservo-freebsd-x64-so-multiprocess\n\nCommit `%s`, run `%s`.\n\n| File | SHA-256 |\n| :--- | :--- |\n| `libservo.so` | `%s` |\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$hash" >> payload/summary.md
+            printf '## ${{ matrix.artifact }}\n\nCommit `%s`, run `%s`.\n\n| File | SHA-256 |\n| :--- | :--- |\n| `libservo.so` | `%s` |\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$hash" >> payload/summary.md
 
             cargo test -p servo-capi --release --features multiprocess
             cargo install cargo-c --locked
@@ -844,7 +878,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: libservo-freebsd-x64-so-multiprocess
+          name: ${{ matrix.artifact }}
           path: |
             payload/libservo.so
             resources/
@@ -859,13 +893,31 @@ jobs:
   # emulator, so this rung is build-and-gate only and is dispatched by hand
   # until that harness lands.
   build-android:
-    name: Android arm64 libservo shared object (build and gate only; dispatch)
-    needs: build-macos-intel
+    name: Android ${{ matrix.arch }} libservo shared object (${{ matrix.variant }}; build and gate only; dispatch)
+    # The arm64 run engine for phones, and the x86-64 analysis engine (JIT
+    # spew, pinned CPU level) for Chromebooks and the emulator.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: run
+            arch: arm64
+            target: aarch64-linux-android
+            artifact: libservo-android-arm64-so-multiprocess
+            jitspew: false
+          - variant: analysis
+            arch: x86-64
+            target: x86_64-linux-android
+            artifact: libservo-android-x64-analysis-so-multiprocess
+            jitspew: true
+    needs: [build-linux-arm64, build-macos-intel]
     # Direct rung only, for the reason given on the Intel job; `freebsd` starts
-    # this level too, and `android` this rung alone, as the input says.
+    # this level too, and `android` this rung alone, as the input says. With the
+    # macOS rungs off (`macos`), the Linux arm64 rung is the one below.
     if: >-
       ${{ !cancelled() && (
             needs.build-macos-intel.result == 'success'
+            || (github.event_name == 'workflow_dispatch' && !inputs.macos && needs.build-linux-arm64.result == 'success')
             || (github.event_name == 'workflow_dispatch' && inputs.ladder
                 && (inputs.start-at == 'freebsd' || inputs.start-at == 'android'))
           )
@@ -931,26 +983,28 @@ jobs:
       # cargo already "Finished"). The shared object is the result, so that is
       # what decides the step; the target dir is fresh per job, so the file can
       # only come from this cargo invocation.
-      - name: Build libservo C ABI shared object (release, aarch64-linux-android)
+      - name: Add the Rust target
+        run: rustup target add ${{ matrix.target }}
+      - name: Build libservo C ABI shared object (release, ${{ matrix.target }})
         env:
           ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
-          ./mach build --release --target aarch64-linux-android --no-package -- -p servo-capi-full --features multiprocess ${{ inputs.jitspew && '--features jitspew' || '' }} || echo "mach exited $? after cargo; checking cargo's result instead"
-          test -f "$CARGO_TARGET_DIR/aarch64-linux-android/release/libservo_capi_full.so"
+          ./mach build --release --target ${{ matrix.target }} --no-package -- -p servo-capi-full --features multiprocess ${{ (matrix.jitspew || inputs.jitspew) && '--features jitspew' || '' }} || echo "mach exited $? after cargo; checking cargo's result instead"
+          test -f "$CARGO_TARGET_DIR/${{ matrix.target }}/release/libservo_capi_full.so"
       - name: Stage libservo.so
         run: |
-          rel="$CARGO_TARGET_DIR/aarch64-linux-android/release"
+          rel="$CARGO_TARGET_DIR/${{ matrix.target }}/release"
           cp "$rel/libservo_capi_full.so" "$rel/libservo.so"
           ls -l "$rel/libservo.so"
       - name: Check the export surface
-        run: NM="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" bash .github/capi-exports/check.sh "$CARGO_TARGET_DIR/aarch64-linux-android/release/libservo.so" 42
+        run: NM="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" bash .github/capi-exports/check.sh "$CARGO_TARGET_DIR/${{ matrix.target }}/release/libservo.so" 42
       - name: Record SHA-256
         run: |
-          lib="$CARGO_TARGET_DIR/aarch64-linux-android/release/libservo.so"
+          lib="$CARGO_TARGET_DIR/${{ matrix.target }}/release/libservo.so"
           hash=$(sha256sum "$lib" | cut -d' ' -f1)
           echo "$hash  libservo.so"
           {
-            echo "## libservo-android-arm64-so-multiprocess"
+            echo "## ${{ matrix.artifact }}"
             echo
             echo "Commit \`$GITHUB_SHA\`, run \`$GITHUB_RUN_ID\`."
             echo
@@ -961,9 +1015,9 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: libservo-android-arm64-so-multiprocess
+          name: ${{ matrix.artifact }}
           path: |
-            target/aarch64-linux-android/release/libservo.so
+            target/${{ matrix.target }}/release/libservo.so
             resources/
             ffi/capi-full/NOTICE.md
             LICENSES/
@@ -983,15 +1037,19 @@ jobs:
   # over the zips. The release is as good as the rungs: a red rung means no
   # release, so a tag never publishes a payload that failed its gate.
   release:
-    name: GitHub Release from the rungs' payloads (dispatch on a tag, release on)
+    name: GitHub Release from the rungs' payloads (dispatch, release on)
     needs: [build, build-linux, build-linux-arm64, build-macos-arm64, build-macos-intel, build-freebsd, build-android]
+    # On a `capi-*` tag the tag is the release; on a branch, `release-tag` names
+    # it. Windows is in when `windows` is on, macOS when `macos` is on; every
+    # other rung must be green.
     if: >-
-      ${{ !cancelled() && inputs.release && startsWith(github.ref, 'refs/tags/capi-')
-          && needs.build.result == 'success'
+      ${{ !cancelled() && inputs.release && inputs.ladder
+          && (startsWith(github.ref, 'refs/tags/capi-') || inputs.release-tag != '')
+          && (!inputs.windows || needs.build.result == 'success')
           && needs.build-linux.result == 'success'
           && needs.build-linux-arm64.result == 'success'
-          && needs.build-macos-arm64.result == 'success'
-          && needs.build-macos-intel.result == 'success'
+          && (!inputs.macos || (needs.build-macos-arm64.result == 'success'
+                                && needs.build-macos-intel.result == 'success'))
           && needs.build-freebsd.result == 'success'
           && needs.build-android.result == 'success' }}
     runs-on: ubuntu-22.04
@@ -1030,9 +1088,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # The job has no checkout, so `gh` cannot find the repository from one.
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release-tag }}
         run: |
           {
             echo "Payloads built from \`${{ github.sha }}\` by run ${{ github.run_id }}."
+            echo
+            echo "A zip with \`analysis\` in its name (and \`libservo-windows-dll-*\`) is the x64"
+            echo "analysis engine: JIT spew, function dump, Ion log, pinned x64 CPU level. The"
+            echo "others are run engines. Windows DLLs are Authenticode-signed; every asset has"
+            echo "a GitHub build-provenance attestation (\`gh attestation verify\`)."
             echo
             echo "Each zip holds the library, \`resources/\`, \`NOTICE.md\` and \`LICENSES/\`."
             echo "The library is a Larger Work: Servo under MPL-2.0 together with this"
@@ -1042,7 +1106,11 @@ jobs:
             cat release/SHA256SUMS
             echo '```'
           } > notes.md
-          gh release create "${{ github.ref_name }}" release/*.zip release/SHA256SUMS --title "${{ github.ref_name }}" --notes-file notes.md --verify-tag
+          if [ -n "$TAG" ]; then
+            gh release create "$TAG" release/*.zip release/SHA256SUMS --title "$TAG" --notes-file notes.md --target "${{ github.sha }}"
+          else
+            gh release create "${{ github.ref_name }}" release/*.zip release/SHA256SUMS --title "${{ github.ref_name }}" --notes-file notes.md --verify-tag
+          fi
 
   # ---------------------------------------------------------------------------
   # Windows-only release, by dispatch with `release` on and `release-tag` set. The full release
@@ -1055,7 +1123,7 @@ jobs:
     needs: [build]
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release
-          && inputs.release-tag != ''
+          && inputs.release-tag != '' && !inputs.ladder
           && (inputs.artifacts-run-id != ''
               || (inputs.windows && needs.build.result == 'success')) }}
     runs-on: ubuntu-22.04
