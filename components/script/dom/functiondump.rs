@@ -44,6 +44,16 @@
 //! the function's name from the module's name section (empty if none), and it ends with
 //! `func_index`.
 //!
+//! `shaders()` returns the calling document's webview's shader record: every WebGL
+//! shader its pages compiled and every WebGPU shader module they created, as a JSON
+//! object `{"hash","cap_bytes","dropped","shaders"}`. Each record is
+//! `{"kind","source","hash","count"}`, then for WebGL `"status"` (`ok` or `failed`),
+//! `"translated"` (ANGLE's output, when it gave any) and `"info_log"` (when the compile
+//! failed), and for WebGPU `"label"` (when the page set one). `source` is the page's
+//! text, whole; whole records are dropped, oldest first, past the cap, and counted in
+//! `dropped`. The record is kept by crate `openletter-shader-record`, which only the
+//! analysis build links; there it is always on.
+//!
 //! The data comes from SpiderMonkey's JIT spew build (the `jitspew` feature), through
 //! `open_letter_dump_functions` and `open_letter_dump_wasm` in
 //! third_party/mozjs_sys/src/openletter. Without it, `dump()` throws NotSupportedError.
@@ -78,6 +88,62 @@ impl FunctionDumpMethods<crate::DomTypeHolder> for FunctionDump {
             ))))
         }
     }
+
+    fn Shaders(window: &Window) -> Fallible<DOMString> {
+        #[cfg(feature = "jitspew")]
+        {
+            Ok(DOMString::from(openletter_shader_record::shaders_json(
+                window.webview_id(),
+            )))
+        }
+        #[cfg(not(feature = "jitspew"))]
+        {
+            let _ = window;
+            Err(Error::NotSupported(Some(String::from(
+                "this engine is not the analysis build",
+            ))))
+        }
+    }
+}
+
+/// Records a WebGL shader in the analysis engine's shader record, once ANGLE's
+/// validator has run on it. Called from `WebGLShader::compile`; reads only.
+#[cfg(all(feature = "jitspew", feature = "webgl"))]
+pub(crate) fn record_webgl_shader(
+    shader: &crate::dom::webgl::webglshader::WebGLShader,
+    source: &str,
+    validator: &mozangle::shaders::ShaderValidator,
+    api_type: servo_canvas_traits::webgl::GlType,
+) {
+    use crate::dom::bindings::codegen::Bindings::WebGLRenderingContextBinding::WebGLRenderingContextConstants as constants;
+    use crate::dom::bindings::inheritance::Castable;
+    use crate::dom::bindings::reflector::DomGlobal;
+
+    let global = shader.global();
+    let Some(window) = global.downcast::<Window>() else {
+        return;
+    };
+    let kind = if shader.gl_type() == constants::VERTEX_SHADER {
+        openletter_shader_record::Kind::WebGlVertex
+    } else {
+        openletter_shader_record::Kind::WebGlFragment
+    };
+    // ANGLE writes ESSL for a GLES context (Windows, through ANGLE itself, and
+    // Android) and GLSL for desktop GL (Linux, FreeBSD, macOS).
+    let language = if api_type == servo_canvas_traits::webgl::GlType::Gles {
+        "ESSL"
+    } else {
+        "GLSL"
+    };
+    openletter_shader_record::record_webgl(
+        window.webview_id(),
+        kind,
+        source,
+        shader.successfully_compiled(),
+        &validator.object_code(),
+        &validator.info_log(),
+        language,
+    );
 }
 
 /// Applies this process's JIT switches from the preferences: the in-memory Ion log
@@ -89,6 +155,10 @@ pub(crate) fn start_ion_spew_if_enabled() {
     #[cfg(feature = "jitspew")]
     {
         use servo_config::pref;
+        openletter_shader_record::set_webview_resolver(|pipeline| {
+            crate::event_loop::script_thread::ScriptThread::find_document(pipeline)
+                .map(|document| document.webview_id())
+        });
         let wasm_spew = pref!(js_wasm_spew_enabled);
         if pref!(js_ion_spew_enabled) || wasm_spew {
             imp::enable_ion_spew();

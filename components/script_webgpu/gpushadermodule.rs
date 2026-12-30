@@ -125,6 +125,8 @@ where
             &promise,
         );
         let callback = promise.callback_promise_dom_manipulation_task_source(&*shader_module);
+        #[cfg(feature = "jitspew")] // Open Letter: the analysis engine's shader record.
+        openletter_shader_record::record_webgpu(script_bindings::interfaces::GlobalScopeHelpers::<D>::pipeline_id(&*device.global_from_reflector()), &descriptor.parent.label.0, &descriptor.code.0);
         device
             .channel()
             .0

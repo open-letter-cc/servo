@@ -267,6 +267,8 @@ impl WebGLShader {
         }
 
         *self.info_log.borrow_mut() = validator.info_log().into();
+        #[cfg(feature = "jitspew")] // Open Letter: the analysis engine's shader record.
+        crate::dom::functiondump::record_webgl_shader(self, &source.str(), &validator, api_type);
 
         Ok(())
     }

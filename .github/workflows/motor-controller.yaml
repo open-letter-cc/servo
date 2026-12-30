@@ -71,6 +71,14 @@ on:
           a dispatch that only wants the Windows job.
         type: boolean
         default: true
+      analysis_only:
+        description: >-
+          Build only the x64 analysis engines (JIT spew, Ion log, shader record):
+          Windows, Linux, FreeBSD and Android x86-64. The run engines and the macOS
+          and Linux arm64 rungs are left out, and a release from the run holds the
+          analysis assets alone.
+        type: boolean
+        default: false
       windows-leg:
         description: >-
           Which Windows payload to build: all three (default) or one alone. A
@@ -117,7 +125,7 @@ jobs:
   # Three Windows payloads from one commit, built side by side:
   #   analysis - x64 with SpiderMonkey built from source with its JIT spew (the
   #              `jitspew` feature): the function dump, the Ion log and the pinned
-  #              x64 CPU level. Keeps the name libservo-windows-dll-*, which the
+  #              x64 CPU level. Named libservo-windows-x64-analysis-dll-*, like the
   #              analysis tooling already downloads.
   #   x64      - x64 run engine: the whole fork, SpiderMonkey prebuilt.
   #   arm64    - ARM64 run engine, built natively on a Windows ARM runner.
@@ -128,21 +136,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
+      # The whole list is chosen by expression: `include` entries that match no
+      # existing combination are added, not dropped, so filtering a `leg` list
+      # beside a static `include` builds every leg.
       matrix:
-        leg: ${{ fromJSON((inputs['windows-leg'] && inputs['windows-leg'] != 'all') && format('["{0}"]', inputs['windows-leg']) || '["analysis","x64","arm64"]') }}
-        include:
-          - leg: analysis
-            runner: windows-latest
-            jitspew: true
-            artifact: libservo-windows-dll
-          - leg: x64
-            runner: windows-latest
-            jitspew: false
-            artifact: libservo-windows-x64-dll
-          - leg: arm64
-            runner: windows-11-arm
-            jitspew: false
-            artifact: libservo-windows-arm64-dll
+        include: ${{ fromJSON((inputs.analysis_only || inputs['windows-leg'] == 'analysis') && '[{"leg":"analysis","runner":"windows-latest","jitspew":true,"artifact":"libservo-windows-x64-analysis-dll"}]' || inputs['windows-leg'] == 'x64' && '[{"leg":"x64","runner":"windows-latest","jitspew":false,"artifact":"libservo-windows-x64-dll"}]' || inputs['windows-leg'] == 'arm64' && '[{"leg":"arm64","runner":"windows-11-arm","jitspew":false,"artifact":"libservo-windows-arm64-dll"}]' || '[{"leg":"analysis","runner":"windows-latest","jitspew":true,"artifact":"libservo-windows-x64-analysis-dll"},{"leg":"x64","runner":"windows-latest","jitspew":false,"artifact":"libservo-windows-x64-dll"},{"leg":"arm64","runner":"windows-11-arm","jitspew":false,"artifact":"libservo-windows-arm64-dll"}]') }}
     # Every push; a dispatch can leave it out (see the `windows` input).
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows }}
     env:
@@ -595,13 +593,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - variant: run
-            platform: linux-x64
-            jitspew: false
-          - variant: analysis
-            platform: linux-x64-analysis
-            jitspew: true
+        include: ${{ fromJSON(inputs.analysis_only && '[{"variant":"analysis","platform":"linux-x64-analysis","jitspew":true}]' || '[{"variant":"run","platform":"linux-x64","jitspew":false},{"variant":"analysis","platform":"linux-x64-analysis","jitspew":true}]') }}
     # Every push; a dispatch can leave the whole ladder out (see the `ladder`
     # input) or start it higher up (`start-at`). The rungs above this one
     # `need` it, so leaving the ladder out skips them too.
@@ -656,7 +648,9 @@ jobs:
   build-linux-arm64:
     name: Linux arm64 libservo shared object (multiprocess, no sandbox, as upstream)
     needs: build-linux
-    # Skipped with its rung below (a skipped `needs` skips this one too).
+    # Skipped with its rung below (a skipped `needs` skips this one too), and in an
+    # analysis-only run, which has no arm64 analysis engine.
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.analysis_only) }}
     runs-on: ubuntu-22.04-arm
     timeout-minutes: 350
     env:
@@ -702,7 +696,7 @@ jobs:
       ${{ !cancelled() && (
             needs.build-linux-arm64.result == 'success'
             || (github.event_name == 'workflow_dispatch' && inputs.ladder && inputs.start-at == 'macos-arm64')
-          ) && (github.event_name != 'workflow_dispatch' || inputs.macos) }}
+          ) && (github.event_name != 'workflow_dispatch' || (inputs.macos && !inputs.analysis_only)) }}
     runs-on: macos-15
     timeout-minutes: 350
     env:
@@ -742,7 +736,7 @@ jobs:
       ${{ !cancelled() && (
             needs.build-macos-arm64.result == 'success'
             || (github.event_name == 'workflow_dispatch' && inputs.ladder && inputs.start-at == 'macos-intel')
-          ) && (github.event_name != 'workflow_dispatch' || inputs.macos) }}
+          ) && (github.event_name != 'workflow_dispatch' || (inputs.macos && !inputs.analysis_only)) }}
     runs-on: macos-15-intel
     timeout-minutes: 350
     env:
@@ -784,20 +778,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - variant: run
-            artifact: libservo-freebsd-x64-so-multiprocess
-            jitspew: false
-          - variant: analysis
-            artifact: libservo-freebsd-x64-analysis-so-multiprocess
-            jitspew: true
-    needs: [build-linux-arm64, build-macos-intel]
+        include: ${{ fromJSON(inputs.analysis_only && '[{"variant":"analysis","artifact":"libservo-freebsd-x64-analysis-so-multiprocess","jitspew":true}]' || '[{"variant":"run","artifact":"libservo-freebsd-x64-so-multiprocess","jitspew":false},{"variant":"analysis","artifact":"libservo-freebsd-x64-analysis-so-multiprocess","jitspew":true}]') }}
+    needs: [build-linux, build-linux-arm64, build-macos-intel]
     # Direct rung only, for the reason given on the Intel job; or starts here.
     # With the macOS rungs off (`macos`), the Linux arm64 rung is the one below.
     if: >-
       ${{ !cancelled() && (
             needs.build-macos-intel.result == 'success'
             || (github.event_name == 'workflow_dispatch' && !inputs.macos && needs.build-linux-arm64.result == 'success')
+            || (github.event_name == 'workflow_dispatch' && inputs.analysis_only && needs.build-linux.result == 'success')
             || (github.event_name == 'workflow_dispatch' && inputs.ladder && inputs.start-at == 'freebsd')
           ) }}
     runs-on: ubuntu-22.04
@@ -911,18 +900,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - variant: run
-            arch: arm64
-            target: aarch64-linux-android
-            artifact: libservo-android-arm64-so-multiprocess
-            jitspew: false
-          - variant: analysis
-            arch: x86-64
-            target: x86_64-linux-android
-            artifact: libservo-android-x64-analysis-so-multiprocess
-            jitspew: true
-    needs: [build-linux-arm64, build-macos-intel]
+        include: ${{ fromJSON(inputs.analysis_only && '[{"variant":"analysis","arch":"x86-64","target":"x86_64-linux-android","artifact":"libservo-android-x64-analysis-so-multiprocess","jitspew":true}]' || '[{"variant":"run","arch":"arm64","target":"aarch64-linux-android","artifact":"libservo-android-arm64-so-multiprocess","jitspew":false},{"variant":"analysis","arch":"x86-64","target":"x86_64-linux-android","artifact":"libservo-android-x64-analysis-so-multiprocess","jitspew":true}]') }}
+    needs: [build-linux, build-linux-arm64, build-macos-intel]
     # Direct rung only, for the reason given on the Intel job; `freebsd` starts
     # this level too, and `android` this rung alone, as the input says. With the
     # macOS rungs off (`macos`), the Linux arm64 rung is the one below.
@@ -930,6 +909,7 @@ jobs:
       ${{ !cancelled() && (
             needs.build-macos-intel.result == 'success'
             || (github.event_name == 'workflow_dispatch' && !inputs.macos && needs.build-linux-arm64.result == 'success')
+            || (github.event_name == 'workflow_dispatch' && inputs.analysis_only && needs.build-linux.result == 'success')
             || (github.event_name == 'workflow_dispatch' && inputs.ladder
                 && (inputs.start-at == 'freebsd' || inputs.start-at == 'android'))
           )
@@ -1059,8 +1039,8 @@ jobs:
           && (startsWith(github.ref, 'refs/tags/capi-') || inputs.release-tag != '')
           && (!inputs.windows || needs.build.result == 'success')
           && needs.build-linux.result == 'success'
-          && needs.build-linux-arm64.result == 'success'
-          && (!inputs.macos || (needs.build-macos-arm64.result == 'success'
+          && (inputs.analysis_only || needs.build-linux-arm64.result == 'success')
+          && (!inputs.macos || inputs.analysis_only || (needs.build-macos-arm64.result == 'success'
                                 && needs.build-macos-intel.result == 'success'))
           && needs.build-freebsd.result == 'success'
           && needs.build-android.result == 'success' }}
@@ -1124,8 +1104,8 @@ jobs:
           {
             echo "Payloads built from \`${{ github.sha }}\` by run ${{ github.run_id }}."
             echo
-            echo "A zip with \`analysis\` in its name (and \`libservo-windows-dll-*\`) is the x64"
-            echo "analysis engine: JIT spew, function dump, Ion log, pinned x64 CPU level. The"
+            echo "A zip with \`analysis\` in its name is the x64"
+            echo "analysis engine: JIT spew, function dump, Ion log, shader record, pinned x64 CPU level. The"
             echo "others are run engines. Windows DLLs are Authenticode-signed; every asset has"
             echo "a GitHub build-provenance attestation (\`gh attestation verify\`)."
             echo
@@ -1214,7 +1194,7 @@ jobs:
             echo "In every zip, servo.dll, libEGL.dll and libGLESv2.dll are Authenticode-signed."
             echo "Other platforms are not part of this release."
             echo
-            echo "- \`libservo-windows-dll-*\`: x64 analysis engine (JIT spew: function dump, Ion log, pinned x64 CPU level)."
+            echo "- \`libservo-windows-x64-analysis-dll-*\`: x64 analysis engine (JIT spew: function dump, Ion log, shader record, pinned x64 CPU level)."
             echo "- \`libservo-windows-x64-dll-*\`: x64 run engine."
             echo "- \`libservo-windows-arm64-dll-*\`: ARM64 run engine (native)."
             echo

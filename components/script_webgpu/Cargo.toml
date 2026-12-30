@@ -17,7 +17,12 @@ path = "lib.rs"
 [lints]
 workspace = true
 
+[features]
+# Open Letter: the analysis engine's shader record.
+jitspew = ['dep:openletter-shader-record']
+
 [dependencies]
+openletter-shader-record = { path = "../shared/openletter_shader_record", optional = true }
 stylo_atoms = { workspace = true }
 arrayvec = { workspace = true }
 euclid = { workspace = true }

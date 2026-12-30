@@ -17,6 +17,8 @@ files = [
     # LICENSES/); tidy would demand the MPL header on them.
     "./components/script/dom/embedderrequest.rs",
     "./components/script/dom/functiondump.rs",
+    "./components/shared/openletter_shader_record/Cargo.toml",
+    "./components/shared/openletter_shader_record/lib.rs",
     "./components/script_bindings/webidls/EmbedderRequest.webidl",
     "./components/script_bindings/webidls/CrossOriginIsolated.webidl",
     "./components/script_bindings/webidls/FunctionDump.webidl",

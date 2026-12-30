@@ -1,0 +1,25 @@
+# Copyright 2026 Open Letter, Inc.
+# SPDX-License-Identifier: LicenseRef-OpenLetter-Tools-DAP
+#
+# The shader record of the Open Letter analysis engine: every WebGL and WebGPU
+# shader a page compiles, kept per webview for `FunctionDump.shaders()`. Only the
+# `jitspew` build depends on this crate; the run build carries none of it.
+[package]
+name = "openletter-shader-record"
+version.workspace = true
+license = "LicenseRef-OpenLetter-Tools-DAP"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Per-webview record of the shaders a page compiles, for the Open Letter analysis engine"
+
+[lib]
+name = "openletter_shader_record"
+path = "lib.rs"
+doctest = false
+
+[dependencies]
+parking_lot = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+servo-base = { workspace = true }
+sha2 = { workspace = true }

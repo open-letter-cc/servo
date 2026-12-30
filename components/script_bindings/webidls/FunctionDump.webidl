@@ -13,8 +13,13 @@
 // Given a `WebAssembly.Instance`, it also lists that instance's functions, one record
 // per tier (`wasm-baseline`, `wasm-ion`), after the document's JavaScript functions.
 // It throws TypeError if the argument is not a `WebAssembly.Instance`.
+//
+// `shaders()` returns this document's webview's shader record as a JSON object
+// `{"hash","cap_bytes","dropped","shaders"}`, in the analysis build only; elsewhere it
+// throws NotSupportedError.
 
 [Exposed=Window, Pref="js_function_dump_enabled"]
 namespace FunctionDump {
   [Throws] DOMString dump(optional object instance);
+  [Throws] DOMString shaders();
 };

@@ -501,3 +501,76 @@ pub unsafe extern "C" fn servo_webview_dump_functions(
     });
     true
 }
+
+/// Delivers the shader record of the `WebView`'s top-level document's webview: every
+/// WebGL shader its pages compiled and every WebGPU shader module they created. It comes
+/// as one UTF-8 JSON object, in one call with [`SERVO_FUNCTION_DUMP_RECORD`], then a
+/// final call with [`SERVO_FUNCTION_DUMP_DONE`]:
+///
+/// ```json
+/// {"hash":"sha-256","cap_bytes":33554432,"dropped":0,"shaders":[
+///  {"kind":"webgl-vertex","source":"...","hash":"<hex>","count":1,
+///   "status":"ok","translated":"..."},
+///  {"kind":"webgpu","source":"...","hash":"<hex>","count":1,"label":"main"}]}
+/// ```
+///
+/// - `kind` is `webgl-vertex`, `webgl-fragment` or `webgpu`.
+/// - `source` is the text the page gave, whole; `hash` is the SHA-256 of its UTF-8
+///   bytes, in lowercase hex; `count` is how many times the same shader (same kind,
+///   source, label and outcome) was compiled in this webview.
+/// - WebGL only: `status` (`ok` or `failed`), `translated` (ANGLE's output, when it gave
+///   any) and `info_log` (ANGLE's log, when the compile failed).
+/// - WebGPU only: `label`, when the page set one. Compile messages are not included.
+/// - Records are oldest first. Past `cap_bytes` (32 MiB by default, or
+///   `SERVO_SHADER_RECORD_CAP_BYTES` in the engine's environment), whole records are
+///   dropped, oldest first, and counted in `dropped`; a source is never cut.
+///
+/// Exported only by the analysis build (`SERVO_CAPI_FEATURE_SHADER_RECORD`), where the
+/// record is always kept. Reading it, like `servo_webview_dump_functions`, needs the
+/// function dump turned on (`servo_preferences_set_function_dump`); otherwise the only
+/// call is the final one, with [`SERVO_FUNCTION_DUMP_UNAVAILABLE`]. Threading, return
+/// value and safety are as for `servo_webview_dump_functions`.
+///
+/// # Safety
+///
+/// As for `servo_webview_dump_functions`.
+#[cfg(feature = "jitspew")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn servo_webview_dump_shaders(
+    webview: *mut WebView,
+    callback: ServoFunctionDumpCallback,
+    user_data: *mut c_void,
+) -> bool {
+    assert!(!webview.is_null(), "webview pointer must not be null");
+    let Some(callback) = callback else {
+        return false;
+    };
+    // SAFETY: The caller upholds the requirements for `webview` documented above.
+    let webview = unsafe { &*webview };
+
+    const SCRIPT: &str = "(() => {\
+        if (typeof FunctionDump === 'undefined') return null;\
+        try { return FunctionDump.shaders(); }\
+        catch (e) { return e && e.name === 'NotSupportedError' ? null : undefined; }\
+    })()";
+
+    webview.evaluate_javascript(SCRIPT, move |result| {
+        let call = |record: Option<&str>, status: i32| {
+            let (ptr, len) = record.map_or((std::ptr::null(), 0), |r| (r.as_ptr(), r.len()));
+            // SAFETY: The caller upholds the requirements for `callback`; `record`
+            // outlives the call. A panic in the callback is not let unwind further.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                callback(ptr, len, status, user_data)
+            }));
+        };
+        match result {
+            Ok(servo_api::JSValue::String(json)) => {
+                call(Some(&json), SERVO_FUNCTION_DUMP_RECORD);
+                call(None, SERVO_FUNCTION_DUMP_DONE);
+            },
+            Ok(servo_api::JSValue::Null) => call(None, SERVO_FUNCTION_DUMP_UNAVAILABLE),
+            _ => call(None, SERVO_FUNCTION_DUMP_FAILED),
+        }
+    });
+    true
+}

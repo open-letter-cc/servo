@@ -107,6 +107,14 @@ pub const SERVO_CAPI_FEATURE_ENGINE_SWITCHES: u64 = 1 << 5;
 /// where `SERVO_CAPI_FEATURE_JITSPEW` is also set.
 pub const SERVO_CAPI_FEATURE_JIT_SWITCHES: u64 = 1 << 6;
 
+/// This build keeps the shader record: every WebGL shader and WebGPU shader module a
+/// page compiles, per webview, with its whole source, read with
+/// `servo_webview_dump_shaders` (or `FunctionDump.shaders()` from the page). Set only in
+/// the analysis build (the `jitspew` feature) from the commit that added it onward, so
+/// it tells an analysis engine with the record from an older one without it. The run
+/// build never sets it, nor `SERVO_CAPI_FEATURE_JITSPEW`.
+pub const SERVO_CAPI_FEATURE_SHADER_RECORD: u64 = 1 << 7;
+
 /// Returns a bitmask of the `SERVO_CAPI_FEATURE_*` bits this build was compiled with.
 ///
 /// Two payloads built from the same source with different features are the same set of
@@ -142,6 +150,7 @@ pub extern "C" fn servo_capi_build_features() -> u64 {
     #[cfg(feature = "jitspew")]
     {
         features |= SERVO_CAPI_FEATURE_JITSPEW;
+        features |= SERVO_CAPI_FEATURE_SHADER_RECORD;
     }
 
     features

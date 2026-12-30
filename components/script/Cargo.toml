@@ -27,7 +27,7 @@ devtools = [
     "servo-constellation-traits/devtools",
 ]
 gamepad = ["script_bindings/gamepad", "embedder_traits/gamepad"]
-jitspew = ['js/jitspew']
+jitspew = ['js/jitspew', 'dep:openletter-shader-record', 'script_webgpu?/jitspew']
 js_backtrace = []
 js_jit = ["js/jit"]
 profilemozjs = ['js/profilemozjs']
@@ -123,6 +123,7 @@ rustc-hash = { workspace = true }
 script_bindings = { workspace = true }
 script_webcrypto = { workspace = true }
 script_webgpu = { workspace = true, optional = true }
+openletter-shader-record = { path = "../shared/openletter_shader_record", optional = true }
 script_traits = { workspace = true }
 selectors = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
